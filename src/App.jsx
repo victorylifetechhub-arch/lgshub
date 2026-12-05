@@ -22,7 +22,9 @@ import {
   Bell,
   Upload,
   SlidersHorizontal,
-  Flag
+  Flag,
+  Clock,
+  X
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -33,12 +35,16 @@ import {
   decryptChatMessage
 } from './utils/e2eeCrypto';
 import { uploadGigImage16x9 } from './utils/gigImageUpload';
+import { inspectMessagePolicy } from './utils/chatPolicyFilter';
 import { LANGUAGES, t } from './utils/i18n';
 
 const MODERATOR_EMAIL = 'omoopeola1@gmail.com';
 
 const CATEGORIES = [
   'All Services',
+  'Laundry & Dry Cleaning',
+  'Barbing & Grooming',
+  'Plating Works',
   'Plumbing & Pipefitting',
   'Bricklaying & Masonry',
   'Electrical & Solar',
@@ -47,10 +53,21 @@ const CATEGORIES = [
   'Carpentry & Furniture',
   'Tailoring & Fashion',
   'Auto Mechanics',
-  'Event Photography'
+  'Event Photography',
+  'Other Local Work'
 ];
 
 const CITIES = ['Lagos', 'Abuja', 'Port Harcourt', 'Ibadan', 'Kano', 'Enugu', 'Abeokuta', 'Remote'];
+
+function formatLastDelivery(isoDate) {
+  if (!isoDate) return 'No deliveries recorded yet';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return 'Recently delivered';
+  return d.toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
 
 export default function App() {
   const [session, setSession] = useState(null);
@@ -58,10 +75,9 @@ export default function App() {
   const [myPrivateJwk, setMyPrivateJwk] = useState(null);
   const [currency, setCurrency] = useState('NGN');
   const [lang, setLang] = useState('en');
-  // Homepage flag shows before registration; disappears after registration unless enabled in Settings
   const [showHomeLangFlag, setShowHomeLangFlag] = useState(true);
 
-  const [activeTab, setActiveTab] = useState('marketplace'); // marketplace | chat | escrow | seller-studio | moderator | settings | auth
+  const [activeTab, setActiveTab] = useState('marketplace');
 
   const isModerator = session?.user?.email?.toLowerCase() === MODERATOR_EMAIL;
 
@@ -74,6 +90,9 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingServices, setLoadingServices] = useState(true);
 
+  // Seller Profile Modal state
+  const [inspectedSeller, setInspectedSeller] = useState(null);
+
   // Notifications state
   const [notifications, setNotifications] = useState([]);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
@@ -81,6 +100,7 @@ export default function App() {
   // Escrow state
   const [myOrders, setMyOrders] = useState([]);
   const [moderatorOrders, setModeratorOrders] = useState([]);
+  const [moderationFlags, setModerationFlags] = useState([]);
   const [hireModalService, setHireModalService] = useState(null);
   const [hireCustomPriceNgn, setHireCustomPriceNgn] = useState(null);
   const [projectBrief, setProjectBrief] = useState('');
@@ -98,7 +118,7 @@ export default function App() {
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
 
-  // E2EE Chat state
+  // E2EE Chat & Red Policy Violation state
   const [threads, setThreads] = useState([]);
   const [activeThread, setActiveThread] = useState(null);
   const [decryptedMessages, setDecryptedMessages] = useState([]);
@@ -106,6 +126,8 @@ export default function App() {
   const [offerInputNgn, setOfferInputNgn] = useState('');
   const [showOfferBox, setShowOfferBox] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [policyViolation, setPolicyViolation] = useState(null); // { reason, matchedSummary, draftText }
+  const [refusalNotified, setRefusalNotified] = useState(false);
   const chatBottomRef = useRef(null);
 
   // Auth & Verification state
@@ -122,16 +144,15 @@ export default function App() {
 
   // Create Service state
   const [newTitle, setNewTitle] = useState('');
-  const [newCategory, setNewCategory] = useState('Plumbing & Pipefitting');
+  const [newCategory, setNewCategory] = useState('Laundry & Dry Cleaning');
   const [newDesc, setNewDesc] = useState('');
   const [newPriceNgn, setNewPriceNgn] = useState('');
-  const [newDays, setNewDays] = useState(3);
+  const [newDays, setNewDays] = useState(2);
   const [gigImageFile, setGigImageFile] = useState(null);
   const [gigImagePreview, setGigImagePreview] = useState(null);
   const [publishingGig, setPublishingGig] = useState(false);
   const [serviceMsg, setServiceMsg] = useState('');
 
-  // Settings saved banner
   const [settingsSavedMsg, setSettingsSavedMsg] = useState('');
 
   useEffect(() => {
@@ -155,6 +176,7 @@ export default function App() {
         setMyPrivateJwk(null);
         setMyOrders([]);
         setModeratorOrders([]);
+        setModerationFlags([]);
         setThreads([]);
         setNotifications([]);
         setShowHomeLangFlag(true);
@@ -182,13 +204,12 @@ export default function App() {
     fetchNotifications(session.user.id);
     if (isModerator && activeTab === 'moderator') {
       fetchAllEscrowForModerator();
+      fetchModerationFlags();
     }
   }, [session, activeTab, isModerator]);
 
-  // Realtime notifications
   useEffect(() => {
     if (!session?.user?.id) return;
-
     const channel = supabase
       .channel(`notifs-${session.user.id}`)
       .on(
@@ -199,15 +220,11 @@ export default function App() {
           table: 'notifications',
           filter: `user_id=eq.${session.user.id}`,
         },
-        (payload) => {
-          setNotifications((prev) => [payload.new, ...prev]);
-        }
+        (payload) => setNotifications((prev) => [payload.new, ...prev])
       )
       .subscribe();
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    return () => supabase.removeChannel(channel);
   }, [session?.user?.id]);
 
   useEffect(() => {
@@ -228,10 +245,24 @@ export default function App() {
       )
       .subscribe();
 
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    return () => supabase.removeChannel(channel);
   }, [activeThread, myPrivateJwk]);
+
+  // Live check as user types
+  function handleChatInputChange(val) {
+    setChatInput(val);
+    setRefusalNotified(false);
+    const check = inspectMessagePolicy(val);
+    if (check.blocked) {
+      setPolicyViolation({
+        reason: check.reason,
+        matchedSummary: check.matchedSummary,
+        draftText: val,
+      });
+    } else {
+      setPolicyViolation(null);
+    }
+  }
 
   async function pushNotification(targetUserId, title, body) {
     if (!targetUserId) return;
@@ -240,6 +271,34 @@ export default function App() {
       title,
       body,
     });
+  }
+
+  async function notifyModeratorAboutRefusal(violation, rawText) {
+    const { data: modProfile } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('email', MODERATOR_EMAIL)
+      .maybeSingle();
+
+    const safePreview = rawText.slice(0, 120);
+
+    await supabase.from('moderation_flags').insert({
+      offender_id: session.user.id,
+      thread_id: activeThread?.id || null,
+      reason: violation.matchedSummary,
+      attempted_preview: safePreview,
+      status: 'OPEN',
+    });
+
+    if (modProfile?.id) {
+      await pushNotification(
+        modProfile.id,
+        'Policy Violation Refusal Alert',
+        `User (${profile?.full_name || session.user.email}) refused to retract blocked content (${violation.matchedSummary}): "${safePreview}"`
+      );
+    }
+
+    setRefusalNotified(true);
   }
 
   async function fetchNotifications(userId) {
@@ -278,11 +337,16 @@ export default function App() {
       .select(`
         *,
         profiles:seller_id (
+          id,
           full_name,
           avatar_url,
           city,
+          bio,
           is_identity_verified,
-          public_key
+          public_key,
+          last_delivery_at,
+          is_flagged,
+          warning_count
         )
       `)
       .order('created_at', { ascending: false });
@@ -340,6 +404,69 @@ export default function App() {
     if (data) setModeratorOrders(data);
   }
 
+  async function fetchModerationFlags() {
+    if (!isModerator) return;
+    const { data } = await supabase
+      .from('moderation_flags')
+      .select(`
+        *,
+        offender:offender_id (id, full_name, email, warning_count, is_flagged)
+      `)
+      .order('created_at', { ascending: false });
+
+    if (data) setModerationFlags(data);
+  }
+
+  async function handleModeratorActionOnUser(flagRow, actionType) {
+    if (!isModerator || !flagRow?.offender?.id) return;
+    const targetId = flagRow.offender.id;
+    const nextWarnings = (flagRow.offender.warning_count || 0) + 1;
+
+    if (actionType === 'WARN') {
+      await supabase
+        .from('profiles')
+        .update({
+          warning_count: nextWarnings,
+          moderation_note: `Warning #${nextWarnings}: Attempted off-platform contact/payment (${flagRow.reason}).`,
+        })
+        .eq('id', targetId);
+
+      await supabase
+        .from('moderation_flags')
+        .update({ status: 'WARNED' })
+        .eq('id', flagRow.id);
+
+      await pushNotification(
+        targetId,
+        'Official Moderator Warning (LSHUB)',
+        `Moderator ${MODERATOR_EMAIL} issued Warning #${nextWarnings} for sharing restricted contact/payment details.`
+      );
+    } else if (actionType === 'FLAG') {
+      await supabase
+        .from('profiles')
+        .update({
+          is_flagged: true,
+          warning_count: nextWarnings,
+          moderation_note: `Account Flagged by Moderator: Refused policy block on ${flagRow.reason}.`,
+        })
+        .eq('id', targetId);
+
+      await supabase
+        .from('moderation_flags')
+        .update({ status: 'FLAGGED' })
+        .eq('id', flagRow.id);
+
+      await pushNotification(
+        targetId,
+        'Account Flagged by Moderator',
+        `Your LSHUB account has been flagged by ${MODERATOR_EMAIL} for repeated off-platform contact/payment violations.`
+      );
+    }
+
+    fetchModerationFlags();
+    fetchServices();
+  }
+
   async function fetchChatThreads(userId) {
     const { data } = await supabase
       .from('chat_threads')
@@ -355,7 +482,7 @@ export default function App() {
     if (data) {
       setThreads(data);
       if (activeThread) {
-        const refreshed = data.find((t) => t.id === activeThread.id);
+        const refreshed = data.find((tItem) => tItem.id === activeThread.id);
         if (refreshed) setActiveThread(refreshed);
       }
     }
@@ -446,6 +573,17 @@ export default function App() {
     if (!activeThread || !myPrivateJwk) return;
     if (!chatInput.trim() && !offerInputNgn) return;
 
+    // Hard block if message shares WhatsApp, social handles/links, or off-platform payment
+    const check = inspectMessagePolicy(chatInput);
+    if (check.blocked) {
+      setPolicyViolation({
+        reason: check.reason,
+        matchedSummary: check.matchedSummary,
+        draftText: chatInput,
+      });
+      return;
+    }
+
     const peer = activeThread.buyer_id === session.user.id ? activeThread.seller : activeThread.buyer;
     if (!peer?.public_key) {
       alert('Recipient has not initialized their encryption key yet.');
@@ -478,6 +616,8 @@ export default function App() {
     setChatInput('');
     setOfferInputNgn('');
     setShowOfferBox(false);
+    setPolicyViolation(null);
+    setRefusalNotified(false);
     setSendingMsg(false);
     loadAndDecryptMessages(activeThread);
   }
@@ -552,7 +692,7 @@ export default function App() {
           photo_sha256: fingerprint,
           is_identity_verified: Boolean(avatarUrl),
           preferred_language: lang,
-          show_home_lang_flag: false, // Hidden on homepage after registration unless toggled in Settings
+          show_home_lang_flag: false,
         });
 
         if (profileError) {
@@ -648,7 +788,7 @@ export default function App() {
       await pushNotification(
         hireModalService.seller_id,
         'New Escrow Order Funded',
-        `Escrow funded (${formatCurrency(finalAmountNgn, currency)}) for "${hireModalService.title}". Submit proof of work when complete.`
+        `Escrow funded (${formatCurrency(finalAmountNgn, currency)}) for "${hireModalService.title}".`
       );
       setHireModalService(null);
       setHireCustomPriceNgn(null);
@@ -658,7 +798,6 @@ export default function App() {
     }
   }
 
-  // Seller uploads proof of work image + notes to mark order DELIVERED
   async function handleSubmitProofOfWork(e) {
     e.preventDefault();
     if (!proofOrderId || !proofFile) return;
@@ -673,6 +812,7 @@ export default function App() {
       if (upErr) throw upErr;
 
       const { data: urlData } = supabase.storage.from('proof-of-work').getPublicUrl(path);
+      const deliveredAt = new Date().toISOString();
 
       const { data: updatedOrder, error: updErr } = await supabase
         .from('escrow_orders')
@@ -680,8 +820,8 @@ export default function App() {
           status: 'DELIVERED',
           proof_image_url: urlData.publicUrl,
           proof_notes: proofNotes,
-          delivered_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
+          delivered_at: deliveredAt,
+          updated_at: deliveredAt,
         })
         .eq('id', proofOrderId)
         .select('buyer_id, services(title)')
@@ -689,11 +829,16 @@ export default function App() {
 
       if (updErr) throw updErr;
 
+      await supabase
+        .from('profiles')
+        .update({ last_delivery_at: deliveredAt })
+        .eq('id', session.user.id);
+
       if (updatedOrder?.buyer_id) {
         await pushNotification(
           updatedOrder.buyer_id,
           'Proof of Work Submitted',
-          `Seller uploaded proof of work for "${updatedOrder.services?.title || 'your order'}". Review and release escrow.`
+          `Seller uploaded proof of work for "${updatedOrder.services?.title || 'your order'}".`
         );
       }
 
@@ -701,6 +846,7 @@ export default function App() {
       setProofNotes('');
       setProofFile(null);
       fetchMyEscrowOrders(session.user.id);
+      fetchServices();
     } catch (err) {
       alert(`Proof upload failed: ${err.message}`);
     } finally {
@@ -709,9 +855,14 @@ export default function App() {
   }
 
   async function updateEscrowStatus(orderId, nextStatus, fromModerator = false, orderObj = null) {
+    const nowIso = new Date().toISOString();
     await supabase
       .from('escrow_orders')
-      .update({ status: nextStatus, updated_at: new Date().toISOString() })
+      .update({
+        status: nextStatus,
+        delivered_at: nextStatus === 'DELIVERED' || nextStatus === 'RELEASED' ? nowIso : undefined,
+        updated_at: nowIso,
+      })
       .eq('id', orderId);
 
     if (nextStatus === 'RELEASED' && orderObj) {
@@ -729,9 +880,9 @@ export default function App() {
     } else if (session?.user?.id) {
       fetchMyEscrowOrders(session.user.id);
     }
+    fetchServices();
   }
 
-  // Buyer submits rating strictly between 3.9 and 5.0
   async function handleSubmitReview(e) {
     e.preventDefault();
     if (!reviewOrder) return;
@@ -791,7 +942,8 @@ export default function App() {
     const matchesRating = !onlyGoodRatings || Number(srv.rating || 5) >= 3.9;
     const matchesSearch =
       srv.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      srv.description.toLowerCase().includes(searchQuery.toLowerCase());
+      srv.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      srv.category.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesCat && matchesCity && matchesRating && matchesSearch;
   });
 
@@ -869,13 +1021,12 @@ export default function App() {
                     : 'bg-amber-100 text-amber-950 hover:bg-amber-200'
                 }`}
               >
-                <ShieldAlert className="w-3.5 h-3.5" /> Escrow Moderator
+                <ShieldAlert className="w-3.5 h-3.5" /> Moderator ({moderationFlags.filter((f) => f.status === 'OPEN').length})
               </button>
             )}
           </nav>
 
           <div className="flex items-center gap-2.5 relative">
-            {/* 19-Currency Switcher */}
             <div className="flex items-center gap-1.5 bg-stone-100 border border-stone-200 rounded-lg px-2.5 py-1.5">
               <Globe className="w-3.5 h-3.5 text-slate-500" />
               <select
@@ -891,7 +1042,6 @@ export default function App() {
               </select>
             </div>
 
-            {/* Notifications Bell */}
             {session && (
               <button
                 onClick={() => {
@@ -910,7 +1060,6 @@ export default function App() {
               </button>
             )}
 
-            {/* Notifications Dropdown */}
             {showNotifPanel && session && (
               <div className="absolute right-0 top-12 w-80 bg-white border border-stone-200 rounded-xl shadow-lg p-3 z-50">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-100">
@@ -969,7 +1118,6 @@ export default function App() {
         {/* MARKETPLACE VIEW */}
         {activeTab === 'marketplace' && (
           <>
-            {/* Homepage Language Flag Strip (Visible pre-registration; hidden post-registration unless enabled in Settings) */}
             {showHomeLangFlag && (
               <div className="mb-4 bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
@@ -999,7 +1147,7 @@ export default function App() {
             <section className="bg-slate-900 text-white rounded-2xl p-8 md:p-12 mb-8 border border-slate-800">
               <div className="max-w-3xl">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
-                  <ShieldCheck className="w-4 h-4" /> Proof-of-Work Escrow & Verified Ratings (3.9 – 5.0)
+                  <ShieldCheck className="w-4 h-4" /> On-Platform Escrow Only • Verified Local & Digital Work
                 </div>
                 <h1 className="text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-4">
                   {t(lang, 'heroTitle')}
@@ -1015,7 +1163,7 @@ export default function App() {
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search plumbing, bricklaying, logo design, solar..."
+                      placeholder="Search laundry, barbing, plating works, plumbing, bricklaying..."
                       className="w-full py-2 text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
                     />
                   </div>
@@ -1033,7 +1181,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* Category Pills + 3.9-5.0 Good Ratings Filter */}
+            {/* Category Pills + Good Ratings Filter */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {CATEGORIES.map((cat) => (
@@ -1102,21 +1250,27 @@ export default function App() {
                         </div>
 
                         <div className="p-5">
+                          {/* Clickable Seller Header -> Opens Seller Profile Modal (Ratings & Last Delivery) */}
                           <div className="flex items-center gap-3 mb-3">
                             <img
                               src={srv.profiles?.avatar_url}
                               alt={srv.profiles?.full_name}
-                              className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100"
+                              onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
+                              className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100 cursor-pointer"
                             />
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <h3 className="text-xs font-semibold text-slate-900 truncate">
+                              <button
+                                type="button"
+                                onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
+                                className="flex items-center gap-1.5 text-left group"
+                              >
+                                <h3 className="text-xs font-semibold text-slate-900 group-hover:underline truncate">
                                   {srv.profiles?.full_name}
                                 </h3>
                                 {srv.profiles?.is_identity_verified && (
                                   <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                                 )}
-                              </div>
+                              </button>
                               <div className="flex items-center gap-2 text-[11px] text-slate-500">
                                 <span className="inline-flex items-center gap-0.5">
                                   <MapPin className="w-3 h-3" /> {srv.city}
@@ -1136,18 +1290,12 @@ export default function App() {
                           <h2 className="text-base font-bold text-slate-900 mb-1.5 leading-snug">
                             {srv.title}
                           </h2>
-                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed mb-3">
+                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed mb-2">
                             {srv.description}
                           </p>
-
-                          {srvReviews.length > 0 && (
-                            <div className="bg-stone-50 border border-stone-100 rounded-lg p-2.5 text-[11px] text-slate-700">
-                              <span className="font-semibold text-slate-900">
-                                {srvReviews[0].buyer?.full_name || 'Buyer'}:
-                              </span>{' '}
-                              “{srvReviews[0].comment}”
-                            </div>
-                          )}
+                          <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Last delivery: {formatLastDelivery(srv.profiles?.last_delivery_at)}
+                          </p>
                         </div>
                       </div>
 
@@ -1184,7 +1332,7 @@ export default function App() {
           </>
         )}
 
-        {/* E2EE CHAT VIEW */}
+        {/* E2EE CHAT VIEW WITH RED POLICY FILTER & REFUSAL ESCALATION */}
         {activeTab === 'chat' && session && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
             <div className="border-r border-stone-200 bg-stone-50 p-4">
@@ -1240,7 +1388,7 @@ export default function App() {
                   <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-white">
                     <div>
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold">
-                        <Lock className="w-3 h-3" /> End-to-End Encrypted
+                        <Lock className="w-3 h-3" /> End-to-End Encrypted • On-Platform Escrow Only
                       </div>
                       <h3 className="text-sm font-bold text-slate-900">{activeThread.services?.title}</h3>
                     </div>
@@ -1276,7 +1424,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[360px] bg-stone-50/40">
+                  <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[340px] bg-stone-50/40">
                     {decryptedMessages.map((m) => {
                       const mine = m.sender_id === session.user.id;
                       return (
@@ -1330,6 +1478,36 @@ export default function App() {
                     <div ref={chatBottomRef} />
                   </div>
 
+                  {/* Red Violation Alert & Refusal Escalation to Moderator */}
+                  {policyViolation && (
+                    <div className="mx-3 mt-2 p-3 rounded-xl bg-red-600 text-white text-xs space-y-2">
+                      <div className="flex items-start gap-2 font-semibold">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{policyViolation.reason}</span>
+                      </div>
+                      <p className="text-[11px] text-red-100">
+                        Sharing WhatsApp numbers, social media handles, or paying outside LSHUB Escrow is strictly forbidden. Message sending is blocked.
+                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        {refusalNotified ? (
+                          <span className="text-[11px] font-bold bg-red-800 px-2.5 py-1 rounded">
+                            Refusal reported to Moderator ({MODERATOR_EMAIL}). Message remains blocked.
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              notifyModeratorAboutRefusal(policyViolation, policyViolation.draftText)
+                            }
+                            className="bg-white text-red-700 hover:bg-red-50 font-bold text-[11px] px-3 py-1.5 rounded-lg"
+                          >
+                            Refuse & Notify Moderator
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <form onSubmit={handleSendEncryptedMessage} className="p-3 border-t border-stone-200 bg-white">
                     {showOfferBox && (
                       <div className="mb-2 flex items-center gap-2 bg-amber-50 border border-amber-200 p-2 rounded-lg">
@@ -1355,16 +1533,24 @@ export default function App() {
                       <input
                         type="text"
                         value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder="Write an encrypted message..."
-                        className="flex-1 border border-stone-300 rounded-lg px-3 py-2 text-xs focus:outline-none"
+                        onChange={(e) => handleChatInputChange(e.target.value)}
+                        placeholder="Write an encrypted message (no WhatsApp, social handles, or off-platform pay)..."
+                        className={`flex-1 rounded-lg px-3 py-2 text-xs focus:outline-none border-2 ${
+                          policyViolation
+                            ? 'border-red-600 bg-red-50 text-red-900 font-medium'
+                            : 'border-stone-300 text-slate-900'
+                        }`}
                       />
                       <button
                         type="submit"
-                        disabled={sendingMsg}
-                        className="bg-emerald-900 hover:bg-emerald-800 text-white px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1"
+                        disabled={sendingMsg || Boolean(policyViolation)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                          policyViolation
+                            ? 'bg-red-600 text-white opacity-60 cursor-not-allowed'
+                            : 'bg-emerald-900 hover:bg-emerald-800 text-white'
+                        }`}
                       >
-                        <Send className="w-3.5 h-3.5" /> Send
+                        <Send className="w-3.5 h-3.5" /> {policyViolation ? 'Blocked' : 'Send'}
                       </button>
                     </div>
                   </form>
@@ -1387,6 +1573,9 @@ export default function App() {
                 <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
                 <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
                   <FileCheck2 className="w-3.5 h-3.5" /> Verified Seller • {profile.city}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Last delivery: {formatLastDelivery(profile.last_delivery_at)}
                 </p>
               </div>
             </div>
@@ -1497,7 +1686,7 @@ export default function App() {
           </div>
         )}
 
-        {/* USER-SCOPED ESCROW VAULT (With Proof of Work & 3.9-5.0 Buyer Reviews) */}
+        {/* USER-SCOPED ESCROW VAULT */}
         {activeTab === 'escrow' && session && (
           <div className="max-w-4xl mx-auto">
             <div className="mb-6">
@@ -1541,7 +1730,6 @@ export default function App() {
                             {formatCurrency(ord.amount_ngn, currency)}
                           </span>
 
-                          {/* Seller must upload Proof of Work to mark Delivered */}
                           {isSeller && ord.status === 'FUNDED_IN_ESCROW' && (
                             <button
                               onClick={() => setProofOrderId(ord.id)}
@@ -1551,7 +1739,6 @@ export default function App() {
                             </button>
                           )}
 
-                          {/* Buyer releases escrow */}
                           {isBuyer && (ord.status === 'FUNDED_IN_ESCROW' || ord.status === 'DELIVERED') && (
                             <button
                               onClick={() => updateEscrowStatus(ord.id, 'RELEASED', false, ord)}
@@ -1561,7 +1748,6 @@ export default function App() {
                             </button>
                           )}
 
-                          {/* Buyer can drop rating (3.9 to 5.0) after release */}
                           {isBuyer && ord.status === 'RELEASED' && (
                             <button
                               onClick={() => setReviewOrder(ord)}
@@ -1573,7 +1759,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Proof of Work Display */}
                       {ord.proof_image_url && (
                         <div className="pt-3 border-t border-stone-100 flex flex-col sm:flex-row gap-4 items-start">
                           <img
@@ -1583,7 +1768,7 @@ export default function App() {
                           />
                           <div>
                             <span className="text-[11px] font-bold uppercase text-emerald-900 block">
-                              Submitted Proof of Work
+                              Submitted Proof of Work • {formatLastDelivery(ord.delivered_at)}
                             </span>
                             <p className="text-xs text-slate-700 mt-1">{ord.proof_notes}</p>
                           </div>
@@ -1597,61 +1782,117 @@ export default function App() {
           </div>
         )}
 
-        {/* MODERATOR ESCROW DESK (omoopeola1@gmail.com only) */}
+        {/* MODERATOR ESCROW & POLICY VIOLATION DESK (omoopeola1@gmail.com only) */}
         {activeTab === 'moderator' && isModerator && (
-          <div className="max-w-5xl mx-auto">
-            <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4">
+          <div className="max-w-5xl mx-auto space-y-8">
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
               <h2 className="text-lg font-bold text-amber-950 flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Escrow Desk
+                <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Escrow & Policy Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Release held escrow payments across orders.
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Release escrow payouts or warn/flag accounts that refuse off-platform contact/payment blocks.
               </p>
             </div>
 
-            <div className="space-y-3">
-              {moderatorOrders.map((ord) => (
-                <div
-                  key={ord.id}
-                  className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">
-                        {ord.status.replace(/_/g, ' ')}
-                      </span>
-                      <span className="text-xs text-slate-500">
-                        {ord.buyer?.email} → {ord.seller?.email}
-                      </span>
-                    </div>
-                    <h3 className="text-sm font-bold text-slate-900">{ord.services?.title}</h3>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    <span className="text-base font-bold text-slate-900">
-                      {formatCurrency(ord.amount_ngn, currency)}
-                    </span>
-                    {ord.status !== 'RELEASED' && (
-                      <button
-                        onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true, ord)}
-                        className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-                      >
-                        Moderator Release Payout
-                      </button>
-                    )}
-                  </div>
+            {/* Refused Off-Platform / Social / WhatsApp Attempts */}
+            <section>
+              <h3 className="text-base font-bold text-slate-900 mb-3">
+                Policy Refusal Alerts ({moderationFlags.length})
+              </h3>
+              {moderationFlags.length === 0 ? (
+                <div className="bg-white border border-stone-200 rounded-xl p-6 text-xs text-slate-500">
+                  No refused policy violations reported yet.
                 </div>
-              ))}
-            </div>
+              ) : (
+                <div className="space-y-3">
+                  {moderationFlags.map((fl) => (
+                    <div
+                      key={fl.id}
+                      className="bg-white border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-red-100 text-red-800">
+                            {fl.status}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900">
+                            {fl.offender?.full_name} ({fl.offender?.email})
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            Warnings: {fl.offender?.warning_count || 0} • Flagged: {fl.offender?.is_flagged ? 'Yes' : 'No'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-red-700">Violation: {fl.reason}</p>
+                        <p className="text-xs text-slate-600">Refused message preview: “{fl.attempted_preview}”</p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleModeratorActionOnUser(fl, 'WARN')}
+                          className="bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold px-3 py-2 rounded-lg"
+                        >
+                          Warn User
+                        </button>
+                        <button
+                          onClick={() => handleModeratorActionOnUser(fl, 'FLAG')}
+                          className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-2 rounded-lg"
+                        >
+                          Flag Account
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Escrow Release Controls */}
+            <section>
+              <h3 className="text-base font-bold text-slate-900 mb-3">Escrow Contracts</h3>
+              <div className="space-y-3">
+                {moderatorOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                          {ord.status.replace(/_/g, ' ')}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          {ord.buyer?.email} → {ord.seller?.email}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-bold text-slate-900">{ord.services?.title}</h3>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span className="text-base font-bold text-slate-900">
+                        {formatCurrency(ord.amount_ngn, currency)}
+                      </span>
+                      {ord.status !== 'RELEASED' && (
+                        <button
+                          onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true, ord)}
+                          className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                        >
+                          Moderator Release Payout
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
         )}
 
-        {/* SETTINGS VIEW (9 Languages & Homepage Flag Toggle) */}
+        {/* SETTINGS VIEW */}
         {activeTab === 'settings' && session && (
           <div className="max-w-lg mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">{t(lang, 'settings')}</h2>
             <p className="text-xs text-slate-500 mb-6">
-              Choose from 9 languages and control whether the language flag strip appears on the homepage after registration.
+              Choose from 9 languages and control whether the language flag strip appears on the homepage.
             </p>
 
             {settingsSavedMsg && (
@@ -1855,12 +2096,71 @@ export default function App() {
         )}
       </main>
 
+      {/* SELLER PROFILE MODAL (Ratings, Reviews & Time of Last Delivery) */}
+      {inspectedSeller && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-stone-200 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <img
+                  src={inspectedSeller.seller?.avatar_url}
+                  alt={inspectedSeller.seller?.full_name}
+                  className="w-14 h-14 rounded-full object-cover border border-stone-200"
+                />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                    {inspectedSeller.seller?.full_name}
+                    {inspectedSeller.seller?.is_identity_verified && (
+                      <UserCheck className="w-4 h-4 text-emerald-700" />
+                    )}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {inspectedSeller.seller?.city} • Rating:{' '}
+                    <strong>{Math.max(3.9, Number(inspectedSeller.service?.rating || 5)).toFixed(1)} ★</strong>
+                  </p>
+                  <p className="text-xs text-emerald-800 font-medium mt-0.5">
+                    Last Delivery: {formatLastDelivery(inspectedSeller.seller?.last_delivery_at)}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setInspectedSeller(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="border-t border-stone-100 pt-3">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Buyer Reviews (3.9 – 5.0 Scale)
+              </h4>
+              {(reviewsByService[inspectedSeller.service?.id] || []).length === 0 ? (
+                <p className="text-xs text-slate-500">Verified specialist (5.0 ★ default).</p>
+              ) : (
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {(reviewsByService[inspectedSeller.service?.id] || []).map((rev) => (
+                    <div key={rev.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-100">
+                      <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
+                        <span>{rev.buyer?.full_name || 'Verified Buyer'}</span>
+                        <span>{Number(rev.rating).toFixed(1)} ★</span>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1">{rev.comment}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ESCROW CHECKOUT MODAL */}
       {hireModalService && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
             <div className="flex items-center gap-2 text-emerald-900 text-xs font-bold uppercase tracking-wider mb-2">
-              <Lock className="w-3.5 h-3.5" /> Protected Escrow Deposit
+              <Lock className="w-3.5 h-3.5" /> Protected On-Platform Escrow
             </div>
             <h3 className="text-lg font-bold text-slate-900 mb-1">{hireModalService.title}</h3>
             <p className="text-xs text-slate-500 mb-4">
@@ -1918,7 +2218,7 @@ export default function App() {
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
             <h3 className="text-base font-bold text-slate-900 mb-1">Submit Proof of Work</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Upload visual evidence of completed work and delivery notes for the buyer.
+              Upload visual proof of completed work and notes. This records your time of delivery.
             </p>
             <form onSubmit={handleSubmitProofOfWork} className="space-y-4">
               <div>
@@ -1938,7 +2238,6 @@ export default function App() {
                   required
                   value={proofNotes}
                   onChange={(e) => setProofNotes(e.target.value)}
-                  placeholder="Summarize completed deliverables..."
                   className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -1963,7 +2262,7 @@ export default function App() {
         </div>
       )}
 
-      {/* BUYER REVIEW & RATING MODAL (3.9 to 5.0 Good Ratings Scale) */}
+      {/* BUYER REVIEW & RATING MODAL (3.9 to 5.0) */}
       {reviewOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
@@ -1994,7 +2293,6 @@ export default function App() {
                   required
                   value={reviewComment}
                   onChange={(e) => setReviewComment(e.target.value)}
-                  placeholder="Share how the work went..."
                   className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -2031,7 +2329,7 @@ export default function App() {
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            19 Currencies • 9 Languages • End-to-End Encrypted Negotiation & Escrow
+            No Off-Platform Payments • 19 Currencies • 9 Languages • End-to-End Encrypted Escrow
           </p>
         </div>
       </footer>

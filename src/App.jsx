@@ -18,7 +18,11 @@ import {
   Send,
   Image as ImageIcon,
   Handshake,
-  ShieldAlert
+  ShieldAlert,
+  Bell,
+  Upload,
+  SlidersHorizontal,
+  Flag
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -29,6 +33,7 @@ import {
   decryptChatMessage
 } from './utils/e2eeCrypto';
 import { uploadGigImage16x9 } from './utils/gigImageUpload';
+import { LANGUAGES, t } from './utils/i18n';
 
 const MODERATOR_EMAIL = 'omoopeola1@gmail.com';
 
@@ -52,24 +57,46 @@ export default function App() {
   const [profile, setProfile] = useState(null);
   const [myPrivateJwk, setMyPrivateJwk] = useState(null);
   const [currency, setCurrency] = useState('NGN');
-  const [activeTab, setActiveTab] = useState('marketplace'); // marketplace | chat | escrow | seller-studio | moderator | auth
+  const [lang, setLang] = useState('en');
+  // Homepage flag shows before registration; disappears after registration unless enabled in Settings
+  const [showHomeLangFlag, setShowHomeLangFlag] = useState(true);
+
+  const [activeTab, setActiveTab] = useState('marketplace'); // marketplace | chat | escrow | seller-studio | moderator | settings | auth
 
   const isModerator = session?.user?.email?.toLowerCase() === MODERATOR_EMAIL;
 
   // Marketplace state
   const [services, setServices] = useState([]);
+  const [reviewsByService, setReviewsByService] = useState({});
   const [selectedCategory, setSelectedCategory] = useState('All Services');
   const [selectedCity, setSelectedCity] = useState('All Cities');
+  const [onlyGoodRatings, setOnlyGoodRatings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [loadingServices, setLoadingServices] = useState(true);
 
-  // Escrow state (User-scoped vs Moderator-scoped)
+  // Notifications state
+  const [notifications, setNotifications] = useState([]);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+
+  // Escrow state
   const [myOrders, setMyOrders] = useState([]);
   const [moderatorOrders, setModeratorOrders] = useState([]);
   const [hireModalService, setHireModalService] = useState(null);
   const [hireCustomPriceNgn, setHireCustomPriceNgn] = useState(null);
   const [projectBrief, setProjectBrief] = useState('');
   const [processingOrder, setProcessingOrder] = useState(false);
+
+  // Proof of Work state
+  const [proofOrderId, setProofOrderId] = useState(null);
+  const [proofNotes, setProofNotes] = useState('');
+  const [proofFile, setProofFile] = useState(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+
+  // Buyer Review state (3.9 to 5.0)
+  const [reviewOrder, setReviewOrder] = useState(null);
+  const [ratingScore, setRatingScore] = useState(4.5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
 
   // E2EE Chat state
   const [threads, setThreads] = useState([]);
@@ -93,7 +120,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  // Create Service state (including 16:9 image)
+  // Create Service state
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState('Plumbing & Pipefitting');
   const [newDesc, setNewDesc] = useState('');
@@ -104,15 +131,24 @@ export default function App() {
   const [publishingGig, setPublishingGig] = useState(false);
   const [serviceMsg, setServiceMsg] = useState('');
 
+  // Settings saved banner
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState('');
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
-      if (session) initializeUserSession(session.user.id);
+      if (session) {
+        setShowHomeLangFlag(false);
+        initializeUserSession(session.user.id);
+      } else {
+        setShowHomeLangFlag(true);
+      }
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       if (session) {
+        setShowHomeLangFlag(false);
         initializeUserSession(session.user.id);
       } else {
         setProfile(null);
@@ -120,10 +156,13 @@ export default function App() {
         setMyOrders([]);
         setModeratorOrders([]);
         setThreads([]);
+        setNotifications([]);
+        setShowHomeLangFlag(true);
       }
     });
 
     fetchServices();
+    fetchReviews();
     return () => listener.subscription.unsubscribe();
   }, []);
 
@@ -133,21 +172,46 @@ export default function App() {
     setMyPrivateJwk(privJwk);
     fetchMyEscrowOrders(userId);
     fetchChatThreads(userId);
+    fetchNotifications(userId);
   }
 
   useEffect(() => {
     if (!session?.user?.id) return;
     fetchMyEscrowOrders(session.user.id);
     fetchChatThreads(session.user.id);
+    fetchNotifications(session.user.id);
     if (isModerator && activeTab === 'moderator') {
       fetchAllEscrowForModerator();
     }
   }, [session, activeTab, isModerator]);
 
-  // Realtime subscription for encrypted messages in active thread
+  // Realtime notifications
+  useEffect(() => {
+    if (!session?.user?.id) return;
+
+    const channel = supabase
+      .channel(`notifs-${session.user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${session.user.id}`,
+        },
+        (payload) => {
+          setNotifications((prev) => [payload.new, ...prev]);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [session?.user?.id]);
+
   useEffect(() => {
     if (!activeThread || !myPrivateJwk || !session?.user?.id) return;
-
     loadAndDecryptMessages(activeThread);
 
     const channel = supabase
@@ -160,9 +224,7 @@ export default function App() {
           table: 'encrypted_messages',
           filter: `thread_id=eq.${activeThread.id}`,
         },
-        () => {
-          loadAndDecryptMessages(activeThread);
-        }
+        () => loadAndDecryptMessages(activeThread)
       )
       .subscribe();
 
@@ -171,9 +233,42 @@ export default function App() {
     };
   }, [activeThread, myPrivateJwk]);
 
+  async function pushNotification(targetUserId, title, body) {
+    if (!targetUserId) return;
+    await supabase.from('notifications').insert({
+      user_id: targetUserId,
+      title,
+      body,
+    });
+  }
+
+  async function fetchNotifications(userId) {
+    const { data } = await supabase
+      .from('notifications')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(25);
+    if (data) setNotifications(data);
+  }
+
+  async function markAllNotificationsRead() {
+    if (!session?.user?.id) return;
+    await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', session.user.id)
+      .eq('is_read', false);
+    fetchNotifications(session.user.id);
+  }
+
   async function fetchUserProfile(userId) {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
-    if (data) setProfile(data);
+    if (data) {
+      setProfile(data);
+      if (data.preferred_language) setLang(data.preferred_language);
+      setShowHomeLangFlag(Boolean(data.show_home_lang_flag));
+    }
   }
 
   async function fetchServices() {
@@ -196,13 +291,31 @@ export default function App() {
     setLoadingServices(false);
   }
 
-  // Strictly fetches ONLY escrow contracts attached to the current user (buyer OR seller)
+  async function fetchReviews() {
+    const { data } = await supabase
+      .from('service_reviews')
+      .select(`
+        *,
+        buyer:buyer_id (full_name)
+      `)
+      .order('created_at', { ascending: false });
+
+    if (data) {
+      const grouped = {};
+      for (const r of data) {
+        if (!grouped[r.service_id]) grouped[r.service_id] = [];
+        grouped[r.service_id].push(r);
+      }
+      setReviewsByService(grouped);
+    }
+  }
+
   async function fetchMyEscrowOrders(userId) {
     const { data } = await supabase
       .from('escrow_orders')
       .select(`
         *,
-        services (title, category),
+        services (id, title, category),
         buyer:buyer_id (full_name),
         seller:seller_id (full_name, avatar_url)
       `)
@@ -212,7 +325,6 @@ export default function App() {
     if (data) setMyOrders(data);
   }
 
-  // Moderator-only view across platform escrow contracts
   async function fetchAllEscrowForModerator() {
     if (!isModerator) return;
     const { data } = await supabase
@@ -259,7 +371,6 @@ export default function App() {
       return;
     }
 
-    // Find existing thread or create one
     const { data: existing } = await supabase
       .from('chat_threads')
       .select(`
@@ -296,6 +407,11 @@ export default function App() {
       .single();
 
     if (!error && created) {
+      await pushNotification(
+        service.seller_id,
+        'New Encrypted Negotiation',
+        `A buyer started a chat on "${service.title}".`
+      );
       await fetchChatThreads(session.user.id);
       setActiveThread(created);
       setActiveTab('chat');
@@ -332,7 +448,7 @@ export default function App() {
 
     const peer = activeThread.buyer_id === session.user.id ? activeThread.seller : activeThread.buyer;
     if (!peer?.public_key) {
-      alert('Recipient has not initialized their encryption key yet. Ask them to sign in once.');
+      alert('Recipient has not initialized their encryption key yet.');
       return;
     }
 
@@ -350,6 +466,14 @@ export default function App() {
       iv,
       proposed_price_ngn: offerInputNgn ? Number(offerInputNgn) : null,
     });
+
+    await pushNotification(
+      peer.id,
+      'Encrypted Message Received',
+      offerInputNgn
+        ? `New price proposal (${formatCurrency(Number(offerInputNgn), currency)}) in chat.`
+        : 'You received a new encrypted message on LSHUB.'
+    );
 
     setChatInput('');
     setOfferInputNgn('');
@@ -427,6 +551,8 @@ export default function App() {
           avatar_url: avatarUrl,
           photo_sha256: fingerprint,
           is_identity_verified: Boolean(avatarUrl),
+          preferred_language: lang,
+          show_home_lang_flag: false, // Hidden on homepage after registration unless toggled in Settings
         });
 
         if (profileError) {
@@ -436,11 +562,13 @@ export default function App() {
           throw profileError;
         }
 
+        setShowHomeLangFlag(false);
         await initializeUserSession(userId);
         setActiveTab(role === 'seller' ? 'seller-studio' : 'marketplace');
       } else {
         const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
         if (signInError) throw signInError;
+        setShowHomeLangFlag(false);
         setActiveTab('marketplace');
       }
     } catch (err) {
@@ -476,6 +604,7 @@ export default function App() {
         delivery_days: Number(newDays),
         city: profile.city,
         cover_image_url: coverImageUrl,
+        rating: 5.0,
       });
 
       if (error) throw error;
@@ -516,6 +645,11 @@ export default function App() {
 
     setProcessingOrder(false);
     if (!error) {
+      await pushNotification(
+        hireModalService.seller_id,
+        'New Escrow Order Funded',
+        `Escrow funded (${formatCurrency(finalAmountNgn, currency)}) for "${hireModalService.title}". Submit proof of work when complete.`
+      );
       setHireModalService(null);
       setHireCustomPriceNgn(null);
       setProjectBrief('');
@@ -524,11 +658,71 @@ export default function App() {
     }
   }
 
-  async function updateEscrowStatus(orderId, nextStatus, fromModerator = false) {
+  // Seller uploads proof of work image + notes to mark order DELIVERED
+  async function handleSubmitProofOfWork(e) {
+    e.preventDefault();
+    if (!proofOrderId || !proofFile) return;
+    setUploadingProof(true);
+
+    try {
+      const ext = proofFile.name.split('.').pop();
+      const path = `${session.user.id}/${proofOrderId}_${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from('proof-of-work')
+        .upload(path, proofFile, { upsert: true });
+      if (upErr) throw upErr;
+
+      const { data: urlData } = supabase.storage.from('proof-of-work').getPublicUrl(path);
+
+      const { data: updatedOrder, error: updErr } = await supabase
+        .from('escrow_orders')
+        .update({
+          status: 'DELIVERED',
+          proof_image_url: urlData.publicUrl,
+          proof_notes: proofNotes,
+          delivered_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', proofOrderId)
+        .select('buyer_id, services(title)')
+        .single();
+
+      if (updErr) throw updErr;
+
+      if (updatedOrder?.buyer_id) {
+        await pushNotification(
+          updatedOrder.buyer_id,
+          'Proof of Work Submitted',
+          `Seller uploaded proof of work for "${updatedOrder.services?.title || 'your order'}". Review and release escrow.`
+        );
+      }
+
+      setProofOrderId(null);
+      setProofNotes('');
+      setProofFile(null);
+      fetchMyEscrowOrders(session.user.id);
+    } catch (err) {
+      alert(`Proof upload failed: ${err.message}`);
+    } finally {
+      setUploadingProof(false);
+    }
+  }
+
+  async function updateEscrowStatus(orderId, nextStatus, fromModerator = false, orderObj = null) {
     await supabase
       .from('escrow_orders')
       .update({ status: nextStatus, updated_at: new Date().toISOString() })
       .eq('id', orderId);
+
+    if (nextStatus === 'RELEASED' && orderObj) {
+      await pushNotification(
+        orderObj.seller_id,
+        'Escrow Funds Released',
+        `Escrow of ${formatCurrency(orderObj.amount_ngn, currency)} has been released${
+          fromModerator ? ' by Moderator' : ''
+        }.`
+      );
+    }
 
     if (fromModerator) {
       fetchAllEscrowForModerator();
@@ -537,17 +731,74 @@ export default function App() {
     }
   }
 
+  // Buyer submits rating strictly between 3.9 and 5.0
+  async function handleSubmitReview(e) {
+    e.preventDefault();
+    if (!reviewOrder) return;
+
+    const clampedRating = Math.min(5.0, Math.max(3.9, Number(ratingScore)));
+    setSubmittingReview(true);
+
+    const { error } = await supabase.from('service_reviews').insert({
+      order_id: reviewOrder.id,
+      service_id: reviewOrder.service_id,
+      seller_id: reviewOrder.seller_id,
+      buyer_id: session.user.id,
+      rating: clampedRating,
+      comment: reviewComment.trim(),
+    });
+
+    setSubmittingReview(false);
+    if (error) {
+      alert(`Review error: ${error.message}`);
+      return;
+    }
+
+    await pushNotification(
+      reviewOrder.seller_id,
+      'New Buyer Rating Received',
+      `A buyer left a ${clampedRating.toFixed(1)}★ review on "${reviewOrder.services?.title}".`
+    );
+
+    setReviewOrder(null);
+    setRatingScore(4.5);
+    setReviewComment('');
+    fetchServices();
+    fetchReviews();
+  }
+
+  async function handleSaveSettings(e) {
+    e.preventDefault();
+    setSettingsSavedMsg('');
+    if (session?.user?.id) {
+      await supabase
+        .from('profiles')
+        .update({
+          preferred_language: lang,
+          show_home_lang_flag: showHomeLangFlag,
+        })
+        .eq('id', session.user.id);
+      await fetchUserProfile(session.user.id);
+    }
+    setSettingsSavedMsg('Language & homepage flag preferences saved.');
+  }
+
+  const unreadCount = notifications.filter((n) => !n.is_read).length;
+
   const filteredServices = services.filter((srv) => {
     const matchesCat = selectedCategory === 'All Services' || srv.category === selectedCategory;
     const matchesCity = selectedCity === 'All Cities' || srv.city === selectedCity;
+    const matchesRating = !onlyGoodRatings || Number(srv.rating || 5) >= 3.9;
     const matchesSearch =
       srv.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       srv.description.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCat && matchesCity && matchesSearch;
+    return matchesCat && matchesCity && matchesRating && matchesSearch;
   });
 
+  const currentLangObj = LANGUAGES.find((l) => l.code === lang) || LANGUAGES[0];
+
   return (
-    <div className="min-h-screen bg-stone-50 text-slate-900 font-sans">
+    <div className="min-h-screen bg-stone-50 text-slate-900 font-sans flex flex-col">
       {/* Top Navigation */}
       <header className="sticky top-0 z-40 bg-white border-b border-stone-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
@@ -573,7 +824,7 @@ export default function App() {
               onClick={() => setActiveTab('marketplace')}
               className={activeTab === 'marketplace' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
             >
-              Browse Talent
+              {t(lang, 'browseTalent')}
             </button>
             {session && (
               <>
@@ -583,13 +834,13 @@ export default function App() {
                     activeTab === 'chat' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'
                   }`}
                 >
-                  <MessageSquareLock className="w-3.5 h-3.5" /> Encrypted Chat ({threads.length})
+                  <MessageSquareLock className="w-3.5 h-3.5" /> Chat ({threads.length})
                 </button>
                 <button
                   onClick={() => setActiveTab('escrow')}
                   className={activeTab === 'escrow' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
                 >
-                  My Escrow ({myOrders.length})
+                  {t(lang, 'myEscrow')} ({myOrders.length})
                 </button>
               </>
             )}
@@ -598,10 +849,17 @@ export default function App() {
                 onClick={() => setActiveTab('seller-studio')}
                 className={activeTab === 'seller-studio' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
               >
-                Seller Studio
+                {t(lang, 'sellerStudio')}
               </button>
             )}
-            {/* Visible ONLY to omoopeola1@gmail.com */}
+            {session && (
+              <button
+                onClick={() => setActiveTab('settings')}
+                className={activeTab === 'settings' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
+              >
+                {t(lang, 'settings')}
+              </button>
+            )}
             {isModerator && (
               <button
                 onClick={() => setActiveTab('moderator')}
@@ -616,7 +874,7 @@ export default function App() {
             )}
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 relative">
             {/* 19-Currency Switcher */}
             <div className="flex items-center gap-1.5 bg-stone-100 border border-stone-200 rounded-lg px-2.5 py-1.5">
               <Globe className="w-3.5 h-3.5 text-slate-500" />
@@ -633,8 +891,54 @@ export default function App() {
               </select>
             </div>
 
+            {/* Notifications Bell */}
+            {session && (
+              <button
+                onClick={() => {
+                  setShowNotifPanel(!showNotifPanel);
+                  if (!showNotifPanel) markAllNotificationsRead();
+                }}
+                className="relative p-2 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-slate-700"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-800 text-white text-[10px] font-bold flex items-center justify-center">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Notifications Dropdown */}
+            {showNotifPanel && session && (
+              <div className="absolute right-0 top-12 w-80 bg-white border border-stone-200 rounded-xl shadow-lg p-3 z-50">
+                <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-100">
+                  <span className="text-xs font-bold text-slate-900">Notifications</span>
+                  <button
+                    onClick={() => setShowNotifPanel(false)}
+                    className="text-[11px] text-slate-400 hover:text-slate-700"
+                  >
+                    Close
+                  </button>
+                </div>
+                {notifications.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">No notifications yet.</p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto space-y-2">
+                    {notifications.map((n) => (
+                      <div key={n.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-100">
+                        <p className="text-xs font-semibold text-slate-900">{n.title}</p>
+                        <p className="text-[11px] text-slate-600 mt-0.5">{n.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {session ? (
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 {profile?.avatar_url && (
                   <img
                     src={profile.avatar_url}
@@ -646,7 +950,7 @@ export default function App() {
                   onClick={() => supabase.auth.signOut()}
                   className="text-xs font-medium text-slate-600 hover:text-red-700 flex items-center gap-1"
                 >
-                  <LogOut className="w-3.5 h-3.5" /> Sign Out
+                  <LogOut className="w-3.5 h-3.5" />
                 </button>
               </div>
             ) : (
@@ -661,20 +965,47 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {/* MARKETPLACE VIEW */}
         {activeTab === 'marketplace' && (
           <>
+            {/* Homepage Language Flag Strip (Visible pre-registration; hidden post-registration unless enabled in Settings) */}
+            {showHomeLangFlag && (
+              <div className="mb-4 bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <Flag className="w-3.5 h-3.5 text-emerald-800" />
+                  <span>
+                    Language Flag: <strong>{currentLangObj.flag} {currentLangObj.name}</strong>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {LANGUAGES.map((l) => (
+                    <button
+                      key={l.code}
+                      onClick={() => setLang(l.code)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                        lang === l.code
+                          ? 'bg-emerald-900 text-white border-emerald-900'
+                          : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'
+                      }`}
+                    >
+                      {l.flag} {l.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <section className="bg-slate-900 text-white rounded-2xl p-8 md:p-12 mb-8 border border-slate-800">
               <div className="max-w-3xl">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
-                  <ShieldCheck className="w-4 h-4" /> End-to-End Encrypted Negotiation & Escrow
+                  <ShieldCheck className="w-4 h-4" /> Proof-of-Work Escrow & Verified Ratings (3.9 – 5.0)
                 </div>
                 <h1 className="text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-4">
-                  Hire verified Nigerian artisans & specialists with milestone escrow.
+                  {t(lang, 'heroTitle')}
                 </h1>
                 <p className="text-slate-300 text-sm md:text-base mb-6 leading-relaxed">
-                  Chat privately with end-to-end encryption to agree on custom project pricing, then lock funds safely in escrow across 19 currencies until delivery is approved.
+                  {t(lang, 'heroSubtitle')}
                 </p>
 
                 <div className="flex flex-col sm:flex-row gap-2 bg-white p-1.5 rounded-xl">
@@ -702,21 +1033,34 @@ export default function App() {
               </div>
             </section>
 
-            {/* Category Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-4 mb-6">
-              {CATEGORIES.map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
-                    selectedCategory === cat
-                      ? 'bg-emerald-900 text-white'
-                      : 'bg-white text-slate-600 border border-stone-200 hover:border-slate-300'
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+            {/* Category Pills + 3.9-5.0 Good Ratings Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
+              <div className="flex items-center gap-2 overflow-x-auto">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
+                      selectedCategory === cat
+                        ? 'bg-emerald-900 text-white'
+                        : 'bg-white text-slate-600 border border-stone-200 hover:border-slate-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={() => setOnlyGoodRatings(!onlyGoodRatings)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+                  onlyGoodRatings
+                    ? 'bg-amber-400 text-slate-950 border-amber-500'
+                    : 'bg-white text-slate-700 border-stone-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" /> {t(lang, 'onlyGoodRatings')}
+              </button>
             </div>
 
             {loadingServices ? (
@@ -733,123 +1077,131 @@ export default function App() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {filteredServices.map((srv) => (
-                  <article
-                    key={srv.id}
-                    className="bg-white border border-stone-200 rounded-xl overflow-hidden flex flex-col justify-between hover:border-emerald-800/40 transition"
-                  >
-                    <div>
-                      {/* 16:9 Widescreen Gig Cover Image */}
-                      <div className="aspect-video w-full bg-stone-200 overflow-hidden border-b border-stone-100">
-                        {srv.cover_image_url ? (
-                          <img
-                            src={srv.cover_image_url}
-                            alt={srv.title}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
-                            16:9 Service Preview
-                          </div>
-                        )}
-                      </div>
+                {filteredServices.map((srv) => {
+                  const srvReviews = reviewsByService[srv.id] || [];
+                  const displayRating = Math.max(3.9, Number(srv.rating || 5.0)).toFixed(1);
 
-                      <div className="p-5">
-                        <div className="flex items-center gap-3 mb-3">
-                          <img
-                            src={srv.profiles?.avatar_url}
-                            alt={srv.profiles?.full_name}
-                            className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <h3 className="text-xs font-semibold text-slate-900 truncate">
-                                {srv.profiles?.full_name}
-                              </h3>
-                              {srv.profiles?.is_identity_verified && (
-                                <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                              )}
+                  return (
+                    <article
+                      key={srv.id}
+                      className="bg-white border border-stone-200 rounded-xl overflow-hidden flex flex-col justify-between hover:border-emerald-800/40 transition"
+                    >
+                      <div>
+                        <div className="aspect-video w-full bg-stone-200 overflow-hidden border-b border-stone-100">
+                          {srv.cover_image_url ? (
+                            <img
+                              src={srv.cover_image_url}
+                              alt={srv.title}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+                              16:9 Service Preview
                             </div>
-                            <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                              <span className="inline-flex items-center gap-0.5">
-                                <MapPin className="w-3 h-3" /> {srv.city}
-                              </span>
-                              <span>•</span>
-                              <span className="inline-flex items-center gap-0.5 text-slate-700 font-medium">
-                                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                {Number(srv.rating || 5).toFixed(1)}
-                              </span>
-                            </div>
-                          </div>
+                          )}
                         </div>
 
-                        <span className="inline-block text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded mb-2">
-                          {srv.category}
-                        </span>
-                        <h2 className="text-base font-bold text-slate-900 mb-1.5 leading-snug">
-                          {srv.title}
-                        </h2>
-                        <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                          {srv.description}
-                        </p>
-                      </div>
-                    </div>
+                        <div className="p-5">
+                          <div className="flex items-center gap-3 mb-3">
+                            <img
+                              src={srv.profiles?.avatar_url}
+                              alt={srv.profiles?.full_name}
+                              className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <h3 className="text-xs font-semibold text-slate-900 truncate">
+                                  {srv.profiles?.full_name}
+                                </h3>
+                                {srv.profiles?.is_identity_verified && (
+                                  <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                                <span className="inline-flex items-center gap-0.5">
+                                  <MapPin className="w-3 h-3" /> {srv.city}
+                                </span>
+                                <span>•</span>
+                                <span className="inline-flex items-center gap-0.5 text-slate-800 font-semibold">
+                                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                  {displayRating} ({srvReviews.length})
+                                </span>
+                              </div>
+                            </div>
+                          </div>
 
-                    <div className="px-5 py-4 border-t border-stone-100 flex items-center justify-between gap-2 bg-stone-50/50">
-                      <div>
-                        <span className="text-[11px] text-slate-400 block">Starting rate</span>
-                        <span className="text-sm font-bold text-slate-900">
-                          {formatCurrency(srv.price_ngn, currency)}
-                        </span>
+                          <span className="inline-block text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded mb-2">
+                            {srv.category}
+                          </span>
+                          <h2 className="text-base font-bold text-slate-900 mb-1.5 leading-snug">
+                            {srv.title}
+                          </h2>
+                          <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed mb-3">
+                            {srv.description}
+                          </p>
+
+                          {srvReviews.length > 0 && (
+                            <div className="bg-stone-50 border border-stone-100 rounded-lg p-2.5 text-[11px] text-slate-700">
+                              <span className="font-semibold text-slate-900">
+                                {srvReviews[0].buyer?.full_name || 'Buyer'}:
+                              </span>{' '}
+                              “{srvReviews[0].comment}”
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={() => openNegotiationChat(srv)}
-                          title="End-to-End Encrypted Chat & Price Negotiation"
-                          className="inline-flex items-center gap-1 border border-stone-300 bg-white hover:bg-stone-100 text-slate-800 text-xs font-semibold px-2.5 py-2 rounded-lg transition"
-                        >
-                          <MessageSquareLock className="w-3.5 h-3.5 text-emerald-800" /> Chat
-                        </button>
-                        <button
-                          onClick={() => {
-                            setHireCustomPriceNgn(null);
-                            setHireModalService(srv);
-                          }}
-                          className="inline-flex items-center gap-1 bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3 py-2 rounded-lg transition"
-                        >
-                          Hire <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+
+                      <div className="px-5 py-4 border-t border-stone-100 flex items-center justify-between gap-2 bg-stone-50/50">
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">Starting rate</span>
+                          <span className="text-sm font-bold text-slate-900">
+                            {formatCurrency(srv.price_ngn, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => openNegotiationChat(srv)}
+                            className="inline-flex items-center gap-1 border border-stone-300 bg-white hover:bg-stone-100 text-slate-800 text-xs font-semibold px-2.5 py-2 rounded-lg transition"
+                          >
+                            <MessageSquareLock className="w-3.5 h-3.5 text-emerald-800" /> Chat
+                          </button>
+                          <button
+                            onClick={() => {
+                              setHireCustomPriceNgn(null);
+                              setHireModalService(srv);
+                            }}
+                            className="inline-flex items-center gap-1 bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3 py-2 rounded-lg transition"
+                          >
+                            Hire <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                ))}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </>
         )}
 
-        {/* END-TO-END ENCRYPTED NEGOTIATION CHAT */}
+        {/* E2EE CHAT VIEW */}
         {activeTab === 'chat' && session && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[560px]">
-            {/* Thread Sidebar */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
             <div className="border-r border-stone-200 bg-stone-50 p-4">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900 mb-4">
                 <MessageSquareLock className="w-4 h-4" /> E2EE Conversations
               </div>
-
               {threads.length === 0 ? (
-                <p className="text-xs text-slate-500">
-                  No chats yet. Click <strong>Chat</strong> on any service to negotiate pricing privately.
-                </p>
+                <p className="text-xs text-slate-500">No conversations yet.</p>
               ) : (
                 <div className="space-y-2">
-                  {threads.map((t) => {
-                    const peer = t.buyer_id === session.user.id ? t.seller : t.buyer;
-                    const selected = activeThread?.id === t.id;
+                  {threads.map((tItem) => {
+                    const peer = tItem.buyer_id === session.user.id ? tItem.seller : tItem.buyer;
+                    const selected = activeThread?.id === tItem.id;
                     return (
                       <button
-                        key={t.id}
-                        onClick={() => setActiveThread(t)}
+                        key={tItem.id}
+                        onClick={() => setActiveThread(tItem)}
                         className={`w-full text-left p-3 rounded-xl border transition ${
                           selected
                             ? 'bg-white border-emerald-800 shadow-sm'
@@ -864,9 +1216,9 @@ export default function App() {
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-slate-900 truncate">{peer?.full_name}</p>
-                            <p className="text-[11px] text-slate-500 truncate">{t.services?.title}</p>
+                            <p className="text-[11px] text-slate-500 truncate">{tItem.services?.title}</p>
                             <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
-                              Agreed: {formatCurrency(t.agreed_price_ngn || t.services?.price_ngn, currency)}
+                              Agreed: {formatCurrency(tItem.agreed_price_ngn || tItem.services?.price_ngn, currency)}
                             </p>
                           </div>
                         </div>
@@ -877,32 +1229,25 @@ export default function App() {
               )}
             </div>
 
-            {/* Active Chat Window */}
             <div className="md:col-span-2 flex flex-col justify-between">
               {!activeThread ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
                   <MessageSquareLock className="w-8 h-8 text-emerald-800 mb-2" />
                   <p className="text-sm font-semibold text-slate-800">Select a conversation</p>
-                  <p className="text-xs max-w-xs mt-1">
-                    Messages are encrypted on your device with ECDH P-256 + AES-GCM before reaching the database.
-                  </p>
                 </div>
               ) : (
                 <>
-                  {/* Chat Header with Agreed Price & Instant Escrow Checkout */}
                   <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-white">
                     <div>
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold">
-                        <Lock className="w-3 h-3" /> End-to-End Encrypted (AES-GCM-256)
+                        <Lock className="w-3 h-3" /> End-to-End Encrypted
                       </div>
                       <h3 className="text-sm font-bold text-slate-900">{activeThread.services?.title}</h3>
                     </div>
 
                     <div className="flex items-center gap-3">
                       <div className="text-right">
-                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
-                          Agreed Price
-                        </span>
+                        <span className="text-[10px] uppercase text-slate-400 block">Agreed Price</span>
                         <span className="text-sm font-bold text-emerald-900">
                           {formatCurrency(
                             activeThread.agreed_price_ngn || activeThread.services?.price_ngn,
@@ -910,7 +1255,6 @@ export default function App() {
                           )}
                         </span>
                       </div>
-
                       {activeThread.buyer_id === session.user.id && (
                         <button
                           onClick={() => {
@@ -926,14 +1270,13 @@ export default function App() {
                           }}
                           className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
                         >
-                          Lock Agreed Price in Escrow
+                          Lock in Escrow
                         </button>
                       )}
                     </div>
                   </div>
 
-                  {/* Decrypted Message Feed */}
-                  <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[380px] bg-stone-50/40">
+                  <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[360px] bg-stone-50/40">
                     {decryptedMessages.map((m) => {
                       const mine = m.sender_id === session.user.id;
                       return (
@@ -951,7 +1294,6 @@ export default function App() {
                             }`}
                           >
                             <p>{m.plaintext}</p>
-
                             {m.proposed_price_ngn && (
                               <div
                                 className={`mt-2 pt-2 border-t flex items-center justify-between gap-3 ${
@@ -959,14 +1301,11 @@ export default function App() {
                                 }`}
                               >
                                 <div>
-                                  <span className="text-[10px] uppercase opacity-75 block">
-                                    Price Proposal
-                                  </span>
+                                  <span className="text-[10px] uppercase opacity-75 block">Price Proposal</span>
                                   <span className="text-sm font-bold">
                                     {formatCurrency(m.proposed_price_ngn, currency)}
                                   </span>
                                 </div>
-
                                 {m.is_offer_accepted ? (
                                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-950">
                                     ✓ Accepted
@@ -991,7 +1330,6 @@ export default function App() {
                     <div ref={chatBottomRef} />
                   </div>
 
-                  {/* Message & Custom Offer Composer */}
                   <form onSubmit={handleSendEncryptedMessage} className="p-3 border-t border-stone-200 bg-white">
                     {showOfferBox && (
                       <div className="mb-2 flex items-center gap-2 bg-amber-50 border border-amber-200 p-2 rounded-lg">
@@ -1001,18 +1339,16 @@ export default function App() {
                           min={500}
                           value={offerInputNgn}
                           onChange={(e) => setOfferInputNgn(e.target.value)}
-                          placeholder="Enter proposed rate in NGN (₦)..."
+                          placeholder="Propose rate in NGN (₦)..."
                           className="flex-1 bg-white border border-amber-300 rounded px-2.5 py-1 text-xs"
                         />
                       </div>
                     )}
-
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setShowOfferBox(!showOfferBox)}
                         className="px-2.5 py-2 rounded-lg border border-stone-300 text-xs font-semibold text-slate-700 hover:bg-stone-100"
-                        title="Propose Custom Price"
                       >
                         ₦ Offer
                       </button>
@@ -1020,7 +1356,7 @@ export default function App() {
                         type="text"
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
-                        placeholder="Write an end-to-end encrypted message..."
+                        placeholder="Write an encrypted message..."
                         className="flex-1 border border-stone-300 rounded-lg px-3 py-2 text-xs focus:outline-none"
                       />
                       <button
@@ -1038,7 +1374,7 @@ export default function App() {
           </div>
         )}
 
-        {/* SELLER STUDIO WITH 16:9 GIG IMAGE UPLOAD */}
+        {/* SELLER STUDIO */}
         {activeTab === 'seller-studio' && profile && (
           <div className="max-w-2xl mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
             <div className="flex items-center gap-4 pb-6 mb-6 border-b border-stone-100">
@@ -1050,7 +1386,7 @@ export default function App() {
               <div>
                 <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
                 <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
-                  <FileCheck2 className="w-3.5 h-3.5" /> Identity Portrait Permanently Verified • {profile.city}
+                  <FileCheck2 className="w-3.5 h-3.5" /> Verified Seller • {profile.city}
                 </p>
               </div>
             </div>
@@ -1063,27 +1399,22 @@ export default function App() {
             )}
 
             <form onSubmit={handlePublishService} className="space-y-4">
-              {/* 16:9 Gig Cover Image Uploader */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Service Cover Image (16:9 Widescreen Required)
                 </label>
                 <div className="aspect-video w-full rounded-xl border-2 border-dashed border-stone-300 bg-stone-50 overflow-hidden flex flex-col items-center justify-center relative">
                   {gigImagePreview ? (
-                    <img
-                      src={gigImagePreview}
-                      alt="16:9 Gig Preview"
-                      className="w-full h-full object-cover"
-                    />
+                    <img src={gigImagePreview} alt="16:9 Preview" className="w-full h-full object-cover" />
                   ) : (
                     <div className="text-center p-4">
                       <ImageIcon className="w-7 h-7 text-slate-400 mx-auto mb-1.5" />
                       <p className="text-xs font-medium text-slate-600">
-                        Upload a photo of your past work (automatically framed to 16:9)
+                        Upload work sample (auto-framed to 16:9)
                       </p>
                     </div>
                   )}
-                  <label className="absolute bottom-3 right-3 cursor-pointer bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg shadow">
+                  <label className="absolute bottom-3 right-3 cursor-pointer bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3 py-1.5 rounded-lg">
                     {gigImagePreview ? 'Change 16:9 Image' : 'Select 16:9 Image'}
                     <input
                       type="file"
@@ -1102,7 +1433,6 @@ export default function App() {
                   required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="e.g. Complete Residential Borehole & PPR Piping Installation"
                   className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -1120,7 +1450,6 @@ export default function App() {
                     ))}
                   </select>
                 </div>
-
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Base Rate (NGN ₦)</label>
                   <input
@@ -1129,11 +1458,9 @@ export default function App() {
                     min={1000}
                     value={newPriceNgn}
                     onChange={(e) => setNewPriceNgn(e.target.value)}
-                    placeholder="25000"
                     className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
-
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Delivery (Days)</label>
                   <input
@@ -1155,7 +1482,6 @@ export default function App() {
                   required
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Detail what is included, materials provided, and deliverables..."
                   className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -1165,25 +1491,25 @@ export default function App() {
                 disabled={publishingGig}
                 className="inline-flex items-center gap-2 bg-emerald-900 hover:bg-emerald-800 text-white text-sm font-semibold px-5 py-2.5 rounded-lg disabled:opacity-50"
               >
-                <Plus className="w-4 h-4" /> {publishingGig ? 'Uploading 16:9 Image & Publishing...' : 'Publish Service Listing'}
+                <Plus className="w-4 h-4" /> {publishingGig ? 'Publishing...' : 'Publish Service Listing'}
               </button>
             </form>
           </div>
         )}
 
-        {/* USER-SCOPED ESCROW VAULT (Shows ONLY contracts belonging to current buyer/seller) */}
+        {/* USER-SCOPED ESCROW VAULT (With Proof of Work & 3.9-5.0 Buyer Reviews) */}
         {activeTab === 'escrow' && session && (
           <div className="max-w-4xl mx-auto">
             <div className="mb-6">
-              <h2 className="text-xl font-bold text-slate-900">My Escrow Contracts</h2>
+              <h2 className="text-xl font-bold text-slate-900">{t(lang, 'myEscrow')}</h2>
               <p className="text-xs text-slate-500">
-                Private view showing only escrow payments where you are the buyer or seller.
+                Only escrow contracts attached to your account are shown here.
               </p>
             </div>
 
             {myOrders.length === 0 ? (
               <div className="bg-white border border-stone-200 rounded-xl p-10 text-center text-sm text-slate-500">
-                You have no active escrow contracts yet.
+                No escrow contracts yet.
               </div>
             ) : (
               <div className="space-y-4">
@@ -1194,44 +1520,75 @@ export default function App() {
                   return (
                     <div
                       key={ord.id}
-                      className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      className="bg-white border border-stone-200 rounded-xl p-5 space-y-4"
                     >
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-100 text-amber-900">
-                            {ord.status.replace(/_/g, ' ')}
-                          </span>
-                          <span className="text-xs text-slate-400">
-                            {isBuyer ? `Seller: ${ord.seller?.full_name}` : `Buyer: ${ord.buyer?.full_name}`}
-                          </span>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                          <div className="flex items-center gap-2 mb-1">
+                            <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-900">
+                              {ord.status.replace(/_/g, ' ')}
+                            </span>
+                            <span className="text-xs text-slate-400">
+                              {isBuyer ? `Seller: ${ord.seller?.full_name}` : `Buyer: ${ord.buyer?.full_name}`}
+                            </span>
+                          </div>
+                          <h3 className="text-base font-bold text-slate-900">{ord.services?.title}</h3>
+                          <p className="text-xs text-slate-600 mt-1">{ord.requirements}</p>
                         </div>
-                        <h3 className="text-base font-bold text-slate-900">{ord.services?.title}</h3>
-                        <p className="text-xs text-slate-600 mt-1">{ord.requirements}</p>
+
+                        <div className="flex flex-col sm:items-end gap-2">
+                          <span className="text-lg font-bold text-slate-900">
+                            {formatCurrency(ord.amount_ngn, currency)}
+                          </span>
+
+                          {/* Seller must upload Proof of Work to mark Delivered */}
+                          {isSeller && ord.status === 'FUNDED_IN_ESCROW' && (
+                            <button
+                              onClick={() => setProofOrderId(ord.id)}
+                              className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                            >
+                              <Upload className="w-3.5 h-3.5" /> {t(lang, 'submitProof')}
+                            </button>
+                          )}
+
+                          {/* Buyer releases escrow */}
+                          {isBuyer && (ord.status === 'FUNDED_IN_ESCROW' || ord.status === 'DELIVERED') && (
+                            <button
+                              onClick={() => updateEscrowStatus(ord.id, 'RELEASED', false, ord)}
+                              className="inline-flex items-center gap-1.5 bg-emerald-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> {t(lang, 'releaseEscrow')}
+                            </button>
+                          )}
+
+                          {/* Buyer can drop rating (3.9 to 5.0) after release */}
+                          {isBuyer && ord.status === 'RELEASED' && (
+                            <button
+                              onClick={() => setReviewOrder(ord)}
+                              className="inline-flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-3.5 py-2 rounded-lg"
+                            >
+                              <Star className="w-3.5 h-3.5" /> {t(lang, 'leaveReview')}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex flex-col sm:items-end gap-2">
-                        <span className="text-lg font-bold text-slate-900">
-                          {formatCurrency(ord.amount_ngn, currency)}
-                        </span>
-
-                        {isSeller && ord.status === 'FUNDED_IN_ESCROW' && (
-                          <button
-                            onClick={() => updateEscrowStatus(ord.id, 'DELIVERED', false)}
-                            className="bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-                          >
-                            Mark Work Delivered
-                          </button>
-                        )}
-
-                        {isBuyer && (ord.status === 'FUNDED_IN_ESCROW' || ord.status === 'DELIVERED') && (
-                          <button
-                            onClick={() => updateEscrowStatus(ord.id, 'RELEASED', false)}
-                            className="inline-flex items-center gap-1.5 bg-emerald-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Approve & Release Escrow
-                          </button>
-                        )}
-                      </div>
+                      {/* Proof of Work Display */}
+                      {ord.proof_image_url && (
+                        <div className="pt-3 border-t border-stone-100 flex flex-col sm:flex-row gap-4 items-start">
+                          <img
+                            src={ord.proof_image_url}
+                            alt="Proof of Work"
+                            className="w-36 h-24 object-cover rounded-lg border border-stone-200"
+                          />
+                          <div>
+                            <span className="text-[11px] font-bold uppercase text-emerald-900 block">
+                              Submitted Proof of Work
+                            </span>
+                            <p className="text-xs text-slate-700 mt-1">{ord.proof_notes}</p>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1240,18 +1597,16 @@ export default function App() {
           </div>
         )}
 
-        {/* MODERATOR-ONLY ESCROW DESK (Strictly visible to omoopeola1@gmail.com) */}
+        {/* MODERATOR ESCROW DESK (omoopeola1@gmail.com only) */}
         {activeTab === 'moderator' && isModerator && (
           <div className="max-w-5xl mx-auto">
-            <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-amber-950 flex items-center gap-2">
-                  <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Escrow Desk
-                </h2>
-                <p className="text-xs text-amber-900">
-                  Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. You can release or resolve any held platform escrow transaction.
-                </p>
-              </div>
+            <div className="mb-6 bg-amber-50 border border-amber-200 rounded-xl p-4">
+              <h2 className="text-lg font-bold text-amber-950 flex items-center gap-2">
+                <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Escrow Desk
+              </h2>
+              <p className="text-xs text-amber-900">
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Release held escrow payments across orders.
+              </p>
             </div>
 
             <div className="space-y-3">
@@ -1266,11 +1621,10 @@ export default function App() {
                         {ord.status.replace(/_/g, ' ')}
                       </span>
                       <span className="text-xs text-slate-500">
-                        Buyer: {ord.buyer?.full_name} ({ord.buyer?.email}) → Seller: {ord.seller?.full_name} ({ord.seller?.email})
+                        {ord.buyer?.email} → {ord.seller?.email}
                       </span>
                     </div>
                     <h3 className="text-sm font-bold text-slate-900">{ord.services?.title}</h3>
-                    <p className="text-xs text-slate-600 mt-0.5">{ord.requirements}</p>
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -1279,7 +1633,7 @@ export default function App() {
                     </span>
                     {ord.status !== 'RELEASED' && (
                       <button
-                        onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true)}
+                        onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true, ord)}
                         className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
                       >
                         Moderator Release Payout
@@ -1292,7 +1646,59 @@ export default function App() {
           </div>
         )}
 
-        {/* AUTH & PORTRAIT VERIFICATION VIEW */}
+        {/* SETTINGS VIEW (9 Languages & Homepage Flag Toggle) */}
+        {activeTab === 'settings' && session && (
+          <div className="max-w-lg mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
+            <h2 className="text-lg font-bold text-slate-900 mb-1">{t(lang, 'settings')}</h2>
+            <p className="text-xs text-slate-500 mb-6">
+              Choose from 9 languages and control whether the language flag strip appears on the homepage after registration.
+            </p>
+
+            {settingsSavedMsg && (
+              <div className="mb-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+                {settingsSavedMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSettings} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Platform Language (9 Languages)
+                </label>
+                <select
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value)}
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                >
+                  {LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.flag} {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-medium text-slate-800 pt-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showHomeLangFlag}
+                  onChange={(e) => setShowHomeLangFlag(e.target.checked)}
+                  className="rounded border-stone-300 text-emerald-900"
+                />
+                Show language flag selector on homepage (hidden by default after registration)
+              </label>
+
+              <button
+                type="submit"
+                className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-lg"
+              >
+                Save Preferences
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* AUTH & PORTRAIT VERIFICATION */}
         {activeTab === 'auth' && (
           <div className="max-w-md mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
             <div className="flex gap-2 mb-6 bg-stone-100 p-1 rounded-lg">
@@ -1383,11 +1789,7 @@ export default function App() {
                       <label className="block text-xs font-semibold text-slate-800 mb-1">
                         Seller Identity Verification Portrait (Required)
                       </label>
-                      <p className="text-[11px] text-slate-500 mb-3">
-                        Upload a clear portrait of yourself. Duplicate images are blocked platform-wide.
-                      </p>
-
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 mt-2">
                         {photoPreview ? (
                           <img
                             src={photoPreview}
@@ -1475,7 +1877,6 @@ export default function App() {
                   rows={3}
                   value={projectBrief}
                   onChange={(e) => setProjectBrief(e.target.value)}
-                  placeholder="Describe your job requirements, address/landmark, or agreed scope..."
                   className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                 />
               </div>
@@ -1510,6 +1911,130 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* PROOF OF WORK UPLOAD MODAL */}
+      {proofOrderId && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+            <h3 className="text-base font-bold text-slate-900 mb-1">Submit Proof of Work</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Upload visual evidence of completed work and delivery notes for the buyer.
+            </p>
+            <form onSubmit={handleSubmitProofOfWork} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Proof Image (Required)</label>
+                <input
+                  type="file"
+                  required
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                  className="w-full text-xs border border-stone-300 rounded-lg p-2"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Delivery Notes</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={proofNotes}
+                  onChange={(e) => setProofNotes(e.target.value)}
+                  placeholder="Summarize completed deliverables..."
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setProofOrderId(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploadingProof}
+                  className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                >
+                  {uploadingProof ? 'Uploading...' : 'Submit Proof & Mark Delivered'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* BUYER REVIEW & RATING MODAL (3.9 to 5.0 Good Ratings Scale) */}
+      {reviewOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+            <h3 className="text-base font-bold text-slate-900 mb-1">Leave Buyer Review & Rating</h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Good ratings on LSHUB scale from <strong>3.9</strong> to <strong>5.0</strong>.
+            </p>
+            <form onSubmit={handleSubmitReview} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Rating (3.9 – 5.0): <strong>{Number(ratingScore).toFixed(1)} ★</strong>
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="3.9"
+                  max="5.0"
+                  required
+                  value={ratingScore}
+                  onChange={(e) => setRatingScore(e.target.value)}
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Your Review</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Share how the work went..."
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewOrder(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                >
+                  {submittingReview ? 'Submitting...' : 'Publish Review'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Clean LSHUB Footer */}
+      <footer className="bg-white border-t border-stone-200 mt-12">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="text-xl font-extrabold tracking-tight text-slate-800">
+              LSHUB<span className="text-emerald-600">.</span>
+            </span>
+            <span className="text-xs text-slate-500">
+              © Lekkxy Service Hub Ltd. 2026
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            19 Currencies • 9 Languages • End-to-End Encrypted Negotiation & Escrow
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }

@@ -24,7 +24,13 @@ import {
   SlidersHorizontal,
   Flag,
   Clock,
-  X
+  X,
+  Link2,
+  MessageSquareWarning,
+  Bookmark,
+  Percent,
+  Truck,
+  Briefcase
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -39,6 +45,8 @@ import { inspectMessagePolicy } from './utils/chatPolicyFilter';
 import { LANGUAGES, t } from './utils/i18n';
 
 const MODERATOR_EMAIL = 'omoopeola1@gmail.com';
+const PLATFORM_FEE_RATE = 0.10; // 10% platform fee on seller orders
+const SELLER_PAYOUT_RATE = 0.90; // 90% net payout to seller
 
 const CATEGORIES = [
   'All Services',
@@ -59,6 +67,13 @@ const CATEGORIES = [
 
 const CITIES = ['Lagos', 'Abuja', 'Port Harcourt', 'Ibadan', 'Kano', 'Enugu', 'Abeokuta', 'Remote'];
 
+const FULFILLMENT_MODES = [
+  'Pickup & Delivery',
+  'On-Site Visit',
+  'Client Drop-Off',
+  'Remote / Digital'
+];
+
 function formatLastDelivery(isoDate) {
   if (!isoDate) return 'No deliveries recorded yet';
   const d = new Date(isoDate);
@@ -67,6 +82,13 @@ function formatLastDelivery(isoDate) {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
+}
+
+function calcFeeAndPayout(amountNgn) {
+  const gross = Number(amountNgn || 0);
+  const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
+  const net = Number((gross * SELLER_PAYOUT_RATE).toFixed(2));
+  return { gross, fee, net };
 }
 
 export default function App() {
@@ -80,18 +102,31 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('marketplace');
 
   const isModerator = session?.user?.email?.toLowerCase() === MODERATOR_EMAIL;
+  const isSeller = profile?.role === 'seller';
+  const canSearchSellers = !isSeller || isModerator;
 
-  // Marketplace state
+  // Marketplace & Buyer Seller-Search + Saved Sellers state
   const [services, setServices] = useState([]);
   const [reviewsByService, setReviewsByService] = useState({});
+  const [reviewedOrderIds, setReviewedOrderIds] = useState(new Set());
+  const [savedSellerIds, setSavedSellerIds] = useState(new Set());
+  const [onlySavedSellers, setOnlySavedSellers] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('All Services');
   const [selectedCity, setSelectedCity] = useState('All Cities');
   const [onlyGoodRatings, setOnlyGoodRatings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sellerNameOrLinkQuery, setSellerNameOrLinkQuery] = useState('');
+  const [copiedProfileId, setCopiedProfileId] = useState(null);
   const [loadingServices, setLoadingServices] = useState(true);
 
   // Seller Profile Modal state
   const [inspectedSeller, setInspectedSeller] = useState(null);
+
+  // Report / Dispute / Moderator Escalation Modal state
+  const [reportTarget, setReportTarget] = useState(null);
+  const [reportReason, setReportReason] = useState('');
+  const [reportDetails, setReportDetails] = useState('');
+  const [submittingReport, setSubmittingReport] = useState(false);
 
   // Notifications state
   const [notifications, setNotifications] = useState([]);
@@ -112,7 +147,7 @@ export default function App() {
   const [proofFile, setProofFile] = useState(null);
   const [uploadingProof, setUploadingProof] = useState(false);
 
-  // Buyer Review state (3.9 to 5.0)
+  // Buyer Review state
   const [reviewOrder, setReviewOrder] = useState(null);
   const [ratingScore, setRatingScore] = useState(4.5);
   const [reviewComment, setReviewComment] = useState('');
@@ -126,7 +161,7 @@ export default function App() {
   const [offerInputNgn, setOfferInputNgn] = useState('');
   const [showOfferBox, setShowOfferBox] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
-  const [policyViolation, setPolicyViolation] = useState(null); // { reason, matchedSummary, draftText }
+  const [policyViolation, setPolicyViolation] = useState(null);
   const [refusalNotified, setRefusalNotified] = useState(false);
   const chatBottomRef = useRef(null);
 
@@ -145,6 +180,8 @@ export default function App() {
   // Create Service state
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState('Laundry & Dry Cleaning');
+  const [newFulfillment, setNewFulfillment] = useState('Pickup & Delivery');
+  const [newServiceArea, setNewServiceArea] = useState('Citywide');
   const [newDesc, setNewDesc] = useState('');
   const [newPriceNgn, setNewPriceNgn] = useState('');
   const [newDays, setNewDays] = useState(2);
@@ -179,11 +216,23 @@ export default function App() {
         setModerationFlags([]);
         setThreads([]);
         setNotifications([]);
+        setReviewedOrderIds(new Set());
+        setSavedSellerIds(new Set());
+        setOnlySavedSellers(false);
         setShowHomeLangFlag(true);
       }
     });
 
-    fetchServices();
+    fetchServices().then((loadedServices) => {
+      const params = new URLSearchParams(window.location.search);
+      const sellerParam = params.get('seller');
+      if (sellerParam && Array.isArray(loadedServices)) {
+        const match = loadedServices.find((s) => s.seller_id === sellerParam);
+        if (match) {
+          setInspectedSeller({ seller: match.profiles, service: match });
+        }
+      }
+    });
     fetchReviews();
     return () => listener.subscription.unsubscribe();
   }, []);
@@ -195,6 +244,7 @@ export default function App() {
     fetchMyEscrowOrders(userId);
     fetchChatThreads(userId);
     fetchNotifications(userId);
+    fetchSavedSellers(userId);
   }
 
   useEffect(() => {
@@ -202,6 +252,7 @@ export default function App() {
     fetchMyEscrowOrders(session.user.id);
     fetchChatThreads(session.user.id);
     fetchNotifications(session.user.id);
+    fetchSavedSellers(session.user.id);
     if (isModerator && activeTab === 'moderator') {
       fetchAllEscrowForModerator();
       fetchModerationFlags();
@@ -248,7 +299,49 @@ export default function App() {
     return () => supabase.removeChannel(channel);
   }, [activeThread, myPrivateJwk]);
 
-  // Live check as user types
+  async function fetchSavedSellers(userId) {
+    const { data } = await supabase
+      .from('saved_sellers')
+      .select('seller_id')
+      .eq('buyer_id', userId);
+    if (data) {
+      setSavedSellerIds(new Set(data.map((row) => row.seller_id)));
+    }
+  }
+
+  async function handleToggleSaveSeller(sellerId) {
+    if (!session?.user?.id) {
+      setActiveTab('auth');
+      return;
+    }
+    const exists = savedSellerIds.has(sellerId);
+    if (exists) {
+      await supabase
+        .from('saved_sellers')
+        .delete()
+        .eq('buyer_id', session.user.id)
+        .eq('seller_id', sellerId);
+    } else {
+      await supabase.from('saved_sellers').insert({
+        buyer_id: session.user.id,
+        seller_id: sellerId,
+      });
+    }
+    fetchSavedSellers(session.user.id);
+  }
+
+  function getSellerProfileUrl(sellerId) {
+    const origin = window.location.origin + window.location.pathname;
+    return `${origin}?seller=${sellerId}`;
+  }
+
+  function handleCopySellerProfileLink(sellerId) {
+    const url = getSellerProfileUrl(sellerId);
+    navigator.clipboard?.writeText(url);
+    setCopiedProfileId(sellerId);
+    setTimeout(() => setCopiedProfileId(null), 2500);
+  }
+
   function handleChatInputChange(val) {
     setChatInput(val);
     setRefusalNotified(false);
@@ -273,32 +366,106 @@ export default function App() {
     });
   }
 
-  async function notifyModeratorAboutRefusal(violation, rawText) {
+  async function notifyModeratorFlag({ offenderId, reporterId, reportedUserId, threadId, reason, preview, reportType }) {
     const { data: modProfile } = await supabase
       .from('profiles')
       .select('id')
-      .eq('email', MODERATOR_EMAIL)
+      .ilike('email', MODERATOR_EMAIL)
       .maybeSingle();
 
-    const safePreview = rawText.slice(0, 120);
-
     await supabase.from('moderation_flags').insert({
-      offender_id: session.user.id,
-      thread_id: activeThread?.id || null,
-      reason: violation.matchedSummary,
-      attempted_preview: safePreview,
+      offender_id: offenderId,
+      reporter_id: reporterId || null,
+      reported_user_id: reportedUserId || null,
+      thread_id: threadId || null,
+      reason,
+      attempted_preview: (preview || '').slice(0, 180),
+      report_type: reportType || 'POLICY_REFUSAL',
       status: 'OPEN',
     });
 
     if (modProfile?.id) {
       await pushNotification(
         modProfile.id,
-        'Policy Violation Refusal Alert',
-        `User (${profile?.full_name || session.user.email}) refused to retract blocked content (${violation.matchedSummary}): "${safePreview}"`
+        reportType === 'SELLER_ISSUE'
+          ? 'Seller Escalated Issue to Moderator'
+          : reportType === 'BUYER_REPORT_SELLER'
+          ? 'Buyer Reported Seller'
+          : reportType === 'ESCROW_DISPUTE'
+          ? 'Escrow Dispute Opened'
+          : 'Policy Violation Refusal Alert',
+        `${reason}: "${(preview || '').slice(0, 120)}"`
       );
     }
+  }
 
+  async function notifyModeratorAboutRefusal(violation, rawText) {
+    await notifyModeratorFlag({
+      offenderId: session.user.id,
+      reporterId: session.user.id,
+      reportedUserId: session.user.id,
+      threadId: activeThread?.id || null,
+      reason: violation.matchedSummary,
+      preview: rawText,
+      reportType: 'POLICY_REFUSAL',
+    });
     setRefusalNotified(true);
+  }
+
+  async function handleSubmitReportOrIssue(e) {
+    e.preventDefault();
+    if (!session || !reportTarget) return;
+    setSubmittingReport(true);
+
+    const isSellerIssue = reportTarget.mode === 'SELLER_ISSUE_TO_MOD';
+    const isEscrowDispute = reportTarget.mode === 'ESCROW_DISPUTE';
+
+    if (isEscrowDispute && reportTarget.orderId) {
+      await supabase
+        .from('escrow_orders')
+        .update({
+          status: 'DISPUTED',
+          dispute_reason: `${reportReason}: ${reportDetails}`,
+          disputed_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', reportTarget.orderId);
+
+      const peerId =
+        session.user.id === reportTarget.buyerId ? reportTarget.sellerId : reportTarget.buyerId;
+      if (peerId) {
+        await pushNotification(
+          peerId,
+          'Escrow Dispute Opened',
+          `A dispute was opened on "${reportTarget.orderTitle}". Release is paused pending moderator review.`
+        );
+      }
+    }
+
+    await notifyModeratorFlag({
+      offenderId: isSellerIssue ? session.user.id : reportTarget.targetUserId,
+      reporterId: session.user.id,
+      reportedUserId: isSellerIssue ? null : reportTarget.targetUserId,
+      threadId: activeThread?.id || null,
+      reason: isEscrowDispute
+        ? `Escrow Dispute (${reportTarget.orderTitle}): ${reportReason}`
+        : isSellerIssue
+        ? `Seller Issue: ${reportReason}`
+        : `Buyer Report against ${reportTarget.targetName}: ${reportReason}`,
+      preview: reportDetails,
+      reportType: isEscrowDispute
+        ? 'ESCROW_DISPUTE'
+        : isSellerIssue
+        ? 'SELLER_ISSUE'
+        : 'BUYER_REPORT_SELLER',
+    });
+
+    setSubmittingReport(false);
+    setReportTarget(null);
+    setReportReason('');
+    setReportDetails('');
+    fetchMyEscrowOrders(session.user.id);
+    alert(`Sent to Moderator (${MODERATOR_EMAIL}).`);
   }
 
   async function fetchNotifications(userId) {
@@ -345,14 +512,18 @@ export default function App() {
           is_identity_verified,
           public_key,
           last_delivery_at,
+          completed_jobs,
           is_flagged,
-          warning_count
+          warning_count,
+          moderation_note
         )
       `)
       .order('created_at', { ascending: false });
 
-    if (!error && data) setServices(data);
+    const rows = !error && data ? data : [];
+    setServices(rows);
     setLoadingServices(false);
+    return rows;
   }
 
   async function fetchReviews() {
@@ -360,17 +531,20 @@ export default function App() {
       .from('service_reviews')
       .select(`
         *,
-        buyer:buyer_id (full_name)
+        buyer:buyer_id (id, full_name)
       `)
       .order('created_at', { ascending: false });
 
     if (data) {
       const grouped = {};
+      const doneOrders = new Set();
       for (const r of data) {
         if (!grouped[r.service_id]) grouped[r.service_id] = [];
         grouped[r.service_id].push(r);
+        if (r.order_id) doneOrders.add(r.order_id);
       }
       setReviewsByService(grouped);
+      setReviewedOrderIds(doneOrders);
     }
   }
 
@@ -380,8 +554,8 @@ export default function App() {
       .select(`
         *,
         services (id, title, category),
-        buyer:buyer_id (full_name),
-        seller:seller_id (full_name, avatar_url)
+        buyer:buyer_id (id, full_name),
+        seller:seller_id (id, full_name, avatar_url)
       `)
       .or(`buyer_id.eq.${userId},seller_id.eq.${userId}`)
       .order('created_at', { ascending: false });
@@ -410,7 +584,8 @@ export default function App() {
       .from('moderation_flags')
       .select(`
         *,
-        offender:offender_id (id, full_name, email, warning_count, is_flagged)
+        offender:offender_id (id, full_name, email, warning_count, is_flagged),
+        reporter:reporter_id (id, full_name, email, role)
       `)
       .order('created_at', { ascending: false });
 
@@ -427,7 +602,7 @@ export default function App() {
         .from('profiles')
         .update({
           warning_count: nextWarnings,
-          moderation_note: `Warning #${nextWarnings}: Attempted off-platform contact/payment (${flagRow.reason}).`,
+          moderation_note: `Warning #${nextWarnings}: ${flagRow.reason}.`,
         })
         .eq('id', targetId);
 
@@ -439,7 +614,7 @@ export default function App() {
       await pushNotification(
         targetId,
         'Official Moderator Warning (LSHUB)',
-        `Moderator ${MODERATOR_EMAIL} issued Warning #${nextWarnings} for sharing restricted contact/payment details.`
+        `Moderator ${MODERATOR_EMAIL} issued Warning #${nextWarnings} regarding: ${flagRow.reason}.`
       );
     } else if (actionType === 'FLAG') {
       await supabase
@@ -447,7 +622,7 @@ export default function App() {
         .update({
           is_flagged: true,
           warning_count: nextWarnings,
-          moderation_note: `Account Flagged by Moderator: Refused policy block on ${flagRow.reason}.`,
+          moderation_note: `Account Flagged by Moderator: ${flagRow.reason}.`,
         })
         .eq('id', targetId);
 
@@ -459,7 +634,7 @@ export default function App() {
       await pushNotification(
         targetId,
         'Account Flagged by Moderator',
-        `Your LSHUB account has been flagged by ${MODERATOR_EMAIL} for repeated off-platform contact/payment violations.`
+        `Your LSHUB account has been flagged by ${MODERATOR_EMAIL} following review of: ${flagRow.reason}.`
       );
     }
 
@@ -534,10 +709,11 @@ export default function App() {
       .single();
 
     if (!error && created) {
+      const senderBuyerName = profile?.full_name || session.user.email || 'A buyer';
       await pushNotification(
         service.seller_id,
         'New Encrypted Negotiation',
-        `A buyer started a chat on "${service.title}".`
+        `${senderBuyerName} started a chat on "${service.title}".`
       );
       await fetchChatThreads(session.user.id);
       setActiveThread(created);
@@ -573,7 +749,6 @@ export default function App() {
     if (!activeThread || !myPrivateJwk) return;
     if (!chatInput.trim() && !offerInputNgn) return;
 
-    // Hard block if message shares WhatsApp, social handles/links, or off-platform payment
     const check = inspectMessagePolicy(chatInput);
     if (check.blocked) {
       setPolicyViolation({
@@ -591,9 +766,14 @@ export default function App() {
     }
 
     setSendingMsg(true);
+    const senderLabel =
+      session.user.id === activeThread.buyer_id
+        ? `Buyer (${activeThread.buyer?.full_name || profile?.full_name || 'Buyer'})`
+        : activeThread.seller?.full_name || 'Seller';
+
     const bodyText =
       chatInput.trim() ||
-      `Proposed a custom service price of ${formatCurrency(Number(offerInputNgn), currency)}`;
+      `${senderLabel} proposed a custom service price of ${formatCurrency(Number(offerInputNgn), currency)}`;
 
     const { ciphertext, iv } = await encryptChatMessage(bodyText, myPrivateJwk, peer.public_key);
 
@@ -609,8 +789,8 @@ export default function App() {
       peer.id,
       'Encrypted Message Received',
       offerInputNgn
-        ? `New price proposal (${formatCurrency(Number(offerInputNgn), currency)}) in chat.`
-        : 'You received a new encrypted message on LSHUB.'
+        ? `${senderLabel} proposed ${formatCurrency(Number(offerInputNgn), currency)} in chat.`
+        : `${senderLabel} sent an encrypted message on LSHUB.`
     );
 
     setChatInput('');
@@ -634,6 +814,13 @@ export default function App() {
       .from('chat_threads')
       .update({ agreed_price_ngn: msg.proposed_price_ngn })
       .eq('id', activeThread.id);
+
+    const accepterName = activeThread.buyer?.full_name || profile?.full_name || 'Buyer';
+    await pushNotification(
+      activeThread.seller_id,
+      'Price Offer Accepted',
+      `Buyer ${accepterName} accepted the price offer of ${formatCurrency(msg.proposed_price_ngn, currency)} on "${activeThread.services?.title}".`
+    );
 
     await fetchChatThreads(session.user.id);
     loadAndDecryptMessages(activeThread);
@@ -739,6 +926,8 @@ export default function App() {
         seller_id: profile.id,
         title: newTitle,
         category: newCategory,
+        fulfillment_mode: newFulfillment,
+        service_area: newServiceArea || 'Citywide',
         description: newDesc,
         price_ngn: Number(newPriceNgn),
         delivery_days: Number(newDays),
@@ -753,6 +942,7 @@ export default function App() {
       setNewTitle('');
       setNewDesc('');
       setNewPriceNgn('');
+      setNewServiceArea('Citywide');
       setGigImageFile(null);
       setGigImagePreview(null);
       fetchServices();
@@ -772,12 +962,15 @@ export default function App() {
     setProcessingOrder(true);
 
     const finalAmountNgn = hireCustomPriceNgn ?? hireModalService.price_ngn;
+    const { gross, fee, net } = calcFeeAndPayout(finalAmountNgn);
 
     const { error } = await supabase.from('escrow_orders').insert({
       service_id: hireModalService.id,
       buyer_id: session.user.id,
       seller_id: hireModalService.seller_id,
-      amount_ngn: finalAmountNgn,
+      amount_ngn: gross,
+      platform_fee_ngn: fee,
+      seller_payout_ngn: net,
       currency_used: currency,
       status: 'FUNDED_IN_ESCROW',
       requirements: projectBrief,
@@ -785,10 +978,11 @@ export default function App() {
 
     setProcessingOrder(false);
     if (!error) {
+      const buyerDisplay = profile?.full_name || session.user.email || 'Buyer';
       await pushNotification(
         hireModalService.seller_id,
-        'New Escrow Order Funded',
-        `Escrow funded (${formatCurrency(finalAmountNgn, currency)}) for "${hireModalService.title}".`
+        'New Escrow Order Funded (10% Platform Fee Applies)',
+        `Buyer ${buyerDisplay} funded ${formatCurrency(gross, currency)} for "${hireModalService.title}". Your net payout after 10% platform fee is ${formatCurrency(net, currency)}.`
       );
       setHireModalService(null);
       setHireCustomPriceNgn(null);
@@ -856,10 +1050,13 @@ export default function App() {
 
   async function updateEscrowStatus(orderId, nextStatus, fromModerator = false, orderObj = null) {
     const nowIso = new Date().toISOString();
+    const { net } = calcFeeAndPayout(orderObj?.amount_ngn);
+
     await supabase
       .from('escrow_orders')
       .update({
         status: nextStatus,
+        seller_payout_ngn: nextStatus === 'RELEASED' ? net : undefined,
         delivered_at: nextStatus === 'DELIVERED' || nextStatus === 'RELEASED' ? nowIso : undefined,
         updated_at: nowIso,
       })
@@ -868,8 +1065,8 @@ export default function App() {
     if (nextStatus === 'RELEASED' && orderObj) {
       await pushNotification(
         orderObj.seller_id,
-        'Escrow Funds Released',
-        `Escrow of ${formatCurrency(orderObj.amount_ngn, currency)} has been released${
+        'Escrow Released (90% Net Payout)',
+        `Net payout of ${formatCurrency(net, currency)} (after 10% platform fee) has been released${
           fromModerator ? ' by Moderator' : ''
         }.`
       );
@@ -881,13 +1078,21 @@ export default function App() {
       fetchMyEscrowOrders(session.user.id);
     }
     fetchServices();
+    fetchUserProfile(session?.user?.id);
   }
 
   async function handleSubmitReview(e) {
     e.preventDefault();
     if (!reviewOrder) return;
 
-    const clampedRating = Math.min(5.0, Math.max(3.9, Number(ratingScore)));
+    if (reviewedOrderIds.has(reviewOrder.id)) {
+      alert('You have already submitted a rating and review for this order.');
+      setReviewOrder(null);
+      return;
+    }
+
+    const clampedRating = Math.min(5.0, Math.max(0.0, Number(ratingScore)));
+    const isBad = clampedRating < 3.9;
     setSubmittingReview(true);
 
     const { error } = await supabase.from('service_reviews').insert({
@@ -901,15 +1106,31 @@ export default function App() {
 
     setSubmittingReview(false);
     if (error) {
-      alert(`Review error: ${error.message}`);
+      if (error.code === '23505') {
+        alert('Only one rating and review is allowed per order.');
+      } else {
+        alert(`Review error: ${error.message}`);
+      }
       return;
     }
 
+    const reviewerName = profile?.full_name || session.user.email || 'A buyer';
     await pushNotification(
       reviewOrder.seller_id,
-      'New Buyer Rating Received',
-      `A buyer left a ${clampedRating.toFixed(1)}★ review on "${reviewOrder.services?.title}".`
+      isBad ? 'Bad Rating (< 3.9) Received' : 'New Buyer Rating Received',
+      `${reviewerName} left a ${clampedRating.toFixed(1)}★ rating on "${reviewOrder.services?.title}".`
     );
+
+    if (isBad) {
+      await notifyModeratorFlag({
+        offenderId: reviewOrder.seller_id,
+        reporterId: session.user.id,
+        reportedUserId: reviewOrder.seller_id,
+        reason: `Bad Rating (${clampedRating.toFixed(1)}★ below 3.9) by ${reviewerName}`,
+        preview: reviewComment.trim(),
+        reportType: 'BAD_RATING',
+      });
+    }
 
     setReviewOrder(null);
     setRatingScore(4.5);
@@ -940,14 +1161,35 @@ export default function App() {
     const matchesCat = selectedCategory === 'All Services' || srv.category === selectedCategory;
     const matchesCity = selectedCity === 'All Cities' || srv.city === selectedCity;
     const matchesRating = !onlyGoodRatings || Number(srv.rating || 5) >= 3.9;
+    const matchesSaved = !onlySavedSellers || savedSellerIds.has(srv.seller_id);
     const matchesSearch =
       srv.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       srv.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      srv.category.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCat && matchesCity && matchesRating && matchesSearch;
+      srv.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (srv.service_area || '').toLowerCase().includes(searchQuery.toLowerCase());
+
+    let matchesSellerQuery = true;
+    if (canSearchSellers && sellerNameOrLinkQuery.trim()) {
+      const q = sellerNameOrLinkQuery.trim().toLowerCase();
+      const sellerName = (srv.profiles?.full_name || '').toLowerCase();
+      const sellerId = (srv.seller_id || '').toLowerCase();
+      const profileUrl = getSellerProfileUrl(srv.seller_id).toLowerCase();
+      matchesSellerQuery =
+        sellerName.includes(q) || sellerId.includes(q) || profileUrl.includes(q);
+    }
+
+    return (
+      matchesCat &&
+      matchesCity &&
+      matchesRating &&
+      matchesSaved &&
+      matchesSearch &&
+      matchesSellerQuery
+    );
   });
 
   const currentLangObj = LANGUAGES.find((l) => l.code === lang) || LANGUAGES[0];
+  const hireBreakdown = calcFeeAndPayout(hireCustomPriceNgn ?? hireModalService?.price_ngn ?? 0);
 
   return (
     <div className="min-h-screen bg-stone-50 text-slate-900 font-sans flex flex-col">
@@ -996,13 +1238,28 @@ export default function App() {
                 </button>
               </>
             )}
-            {profile?.role === 'seller' && (
-              <button
-                onClick={() => setActiveTab('seller-studio')}
-                className={activeTab === 'seller-studio' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
-              >
-                {t(lang, 'sellerStudio')}
-              </button>
+            {isSeller && (
+              <>
+                <button
+                  onClick={() => setActiveTab('seller-studio')}
+                  className={activeTab === 'seller-studio' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
+                >
+                  {t(lang, 'sellerStudio')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReportTarget({
+                      mode: 'SELLER_ISSUE_TO_MOD',
+                      targetUserId: session.user.id,
+                      targetName: MODERATOR_EMAIL,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-amber-900 hover:text-amber-700 font-semibold text-xs"
+                >
+                  <MessageSquareWarning className="w-3.5 h-3.5" /> Contact Moderator
+                </button>
+              </>
             )}
             {session && (
               <button
@@ -1115,6 +1372,29 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {/* Account Warning / Flag Banner if present */}
+        {profile && (profile.is_flagged || (profile.warning_count || 0) > 0) && (
+          <div
+            className={`mb-6 rounded-xl p-4 border text-xs flex items-start gap-2.5 ${
+              profile.is_flagged
+                ? 'bg-red-50 border-red-300 text-red-900'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                {profile.is_flagged
+                  ? 'Account Flagged by Moderator'
+                  : `Account Warning Notice (${profile.warning_count} warning${profile.warning_count > 1 ? 's' : ''})`}
+              </p>
+              <p className="mt-0.5">
+                {profile.moderation_note || 'Please comply with LSHUB escrow and chat policies.'}
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* MARKETPLACE VIEW */}
         {activeTab === 'marketplace' && (
           <>
@@ -1147,7 +1427,7 @@ export default function App() {
             <section className="bg-slate-900 text-white rounded-2xl p-8 md:p-12 mb-8 border border-slate-800">
               <div className="max-w-3xl">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
-                  <ShieldCheck className="w-4 h-4" /> On-Platform Escrow Only • Verified Local & Digital Work
+                  <ShieldCheck className="w-4 h-4" /> On-Platform Escrow • 10% Seller Commission • Verified Local Work
                 </div>
                 <h1 className="text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-4">
                   {t(lang, 'heroTitle')}
@@ -1156,7 +1436,7 @@ export default function App() {
                   {t(lang, 'heroSubtitle')}
                 </p>
 
-                <div className="flex flex-col sm:flex-row gap-2 bg-white p-1.5 rounded-xl">
+                <div className="flex flex-col sm:flex-row gap-2 bg-white p-1.5 rounded-xl mb-3">
                   <div className="flex-1 flex items-center px-3 gap-2">
                     <Search className="w-4 h-4 text-slate-400" />
                     <input
@@ -1178,10 +1458,23 @@ export default function App() {
                     ))}
                   </select>
                 </div>
+
+                {canSearchSellers && (
+                  <div className="flex items-center gap-2 bg-slate-800/90 border border-slate-700 rounded-xl px-3 py-2">
+                    <Link2 className="w-4 h-4 text-amber-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={sellerNameOrLinkQuery}
+                      onChange={(e) => setSellerNameOrLinkQuery(e.target.value)}
+                      placeholder="Buyer search: find seller by full name or paste seller profile link..."
+                      className="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none"
+                    />
+                  </div>
+                )}
               </div>
             </section>
 
-            {/* Category Pills + Good Ratings Filter */}
+            {/* Category Pills + Filter Toggles */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {CATEGORIES.map((cat) => (
@@ -1199,16 +1492,31 @@ export default function App() {
                 ))}
               </div>
 
-              <button
-                onClick={() => setOnlyGoodRatings(!onlyGoodRatings)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
-                  onlyGoodRatings
-                    ? 'bg-amber-400 text-slate-950 border-amber-500'
-                    : 'bg-white text-slate-700 border-stone-200'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" /> {t(lang, 'onlyGoodRatings')}
-              </button>
+              <div className="flex items-center gap-2">
+                {session && !isSeller && (
+                  <button
+                    onClick={() => setOnlySavedSellers(!onlySavedSellers)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+                      onlySavedSellers
+                        ? 'bg-emerald-900 text-white border-emerald-900'
+                        : 'bg-white text-slate-700 border-stone-200'
+                    }`}
+                  >
+                    <Bookmark className="w-3.5 h-3.5" /> Saved ({savedSellerIds.size})
+                  </button>
+                )}
+
+                <button
+                  onClick={() => setOnlyGoodRatings(!onlyGoodRatings)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+                    onlyGoodRatings
+                      ? 'bg-amber-400 text-slate-950 border-amber-500'
+                      : 'bg-white text-slate-700 border-stone-200'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" /> {t(lang, 'onlyGoodRatings')}
+                </button>
+              </div>
             </div>
 
             {loadingServices ? (
@@ -1227,7 +1535,9 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {filteredServices.map((srv) => {
                   const srvReviews = reviewsByService[srv.id] || [];
-                  const displayRating = Math.max(3.9, Number(srv.rating || 5.0)).toFixed(1);
+                  const displayRating = Number(srv.rating || 5.0).toFixed(1);
+                  const isBadRating = Number(displayRating) < 3.9;
+                  const isSaved = savedSellerIds.has(srv.seller_id);
 
                   return (
                     <article
@@ -1250,52 +1560,98 @@ export default function App() {
                         </div>
 
                         <div className="p-5">
-                          {/* Clickable Seller Header -> Opens Seller Profile Modal (Ratings & Last Delivery) */}
-                          <div className="flex items-center gap-3 mb-3">
-                            <img
-                              src={srv.profiles?.avatar_url}
-                              alt={srv.profiles?.full_name}
-                              onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
-                              className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100 cursor-pointer"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <button
-                                type="button"
+                          <div className="flex items-center justify-between gap-2 mb-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <img
+                                src={srv.profiles?.avatar_url}
+                                alt={srv.profiles?.full_name}
                                 onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
-                                className="flex items-center gap-1.5 text-left group"
-                              >
-                                <h3 className="text-xs font-semibold text-slate-900 group-hover:underline truncate">
-                                  {srv.profiles?.full_name}
-                                </h3>
-                                {srv.profiles?.is_identity_verified && (
-                                  <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                                )}
-                              </button>
-                              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                                <span className="inline-flex items-center gap-0.5">
-                                  <MapPin className="w-3 h-3" /> {srv.city}
-                                </span>
-                                <span>•</span>
-                                <span className="inline-flex items-center gap-0.5 text-slate-800 font-semibold">
-                                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                                  {displayRating} ({srvReviews.length})
-                                </span>
+                                className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100 cursor-pointer shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
+                                  className="flex items-center gap-1.5 text-left group"
+                                >
+                                  <h3 className="text-xs font-semibold text-slate-900 group-hover:underline truncate">
+                                    {srv.profiles?.full_name}
+                                  </h3>
+                                  {srv.profiles?.is_identity_verified && (
+                                    <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                                  )}
+                                </button>
+                                <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                                  <span className="inline-flex items-center gap-0.5">
+                                    <MapPin className="w-3 h-3" /> {srv.city}
+                                  </span>
+                                  <span>•</span>
+                                  <span
+                                    className={`inline-flex items-center gap-0.5 font-semibold ${
+                                      isBadRating ? 'text-red-700' : 'text-slate-800'
+                                    }`}
+                                  >
+                                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                    {displayRating} ({srvReviews.length})
+                                  </span>
+                                </div>
                               </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {session && session.user.id !== srv.seller_id && !isSeller && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSaveSeller(srv.seller_id)}
+                                    title={isSaved ? 'Remove Saved Seller' : 'Save Seller'}
+                                    className={`p-1 rounded ${
+                                      isSaved ? 'text-emerald-800 bg-emerald-50' : 'text-slate-400 hover:text-slate-700'
+                                    }`}
+                                  >
+                                    <Bookmark className="w-3.5 h-3.5 fill-current" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setReportTarget({
+                                        mode: 'BUYER_REPORT_SELLER',
+                                        targetUserId: srv.seller_id,
+                                        targetName: srv.profiles?.full_name || 'Seller',
+                                      })
+                                    }
+                                    className="text-[11px] text-red-700 hover:underline font-medium"
+                                  >
+                                    Report
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
 
-                          <span className="inline-block text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded mb-2">
-                            {srv.category}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                            <span className="inline-block text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2.5 py-0.5 rounded">
+                              {srv.category}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 bg-stone-100 px-2 py-0.5 rounded">
+                              <Truck className="w-3 h-3" /> {srv.fulfillment_mode || 'Pickup & Delivery'}
+                            </span>
+                          </div>
+
                           <h2 className="text-base font-bold text-slate-900 mb-1.5 leading-snug">
                             {srv.title}
                           </h2>
                           <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed mb-2">
                             {srv.description}
                           </p>
-                          <p className="text-[11px] text-slate-400 flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> Last delivery: {formatLastDelivery(srv.profiles?.last_delivery_at)}
-                          </p>
+                          <div className="text-[11px] text-slate-400 space-y-0.5">
+                            <p className="flex items-center gap-1">
+                              <Briefcase className="w-3 h-3" /> Completed jobs: {srv.completed_jobs ?? srv.profiles?.completed_jobs ?? 0} • Area: {srv.service_area || 'Citywide'}
+                            </p>
+                            <p className="flex items-center gap-1">
+                              <Clock className="w-3 h-3" /> Last delivery: {formatLastDelivery(srv.profiles?.last_delivery_at)}
+                            </p>
+                          </div>
                         </div>
                       </div>
 
@@ -1332,7 +1688,7 @@ export default function App() {
           </>
         )}
 
-        {/* E2EE CHAT VIEW WITH RED POLICY FILTER & REFUSAL ESCALATION */}
+        {/* E2EE CHAT VIEW */}
         {activeTab === 'chat' && session && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
             <div className="border-r border-stone-200 bg-stone-50 p-4">
@@ -1364,7 +1720,9 @@ export default function App() {
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-slate-900 truncate">{peer?.full_name}</p>
-                            <p className="text-[11px] text-slate-500 truncate">{tItem.services?.title}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              Buyer: {tItem.buyer?.full_name || 'Buyer'}
+                            </p>
                             <p className="text-[11px] font-semibold text-emerald-800 mt-0.5">
                               Agreed: {formatCurrency(tItem.agreed_price_ngn || tItem.services?.price_ngn, currency)}
                             </p>
@@ -1388,37 +1746,57 @@ export default function App() {
                   <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-white">
                     <div>
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold">
-                        <Lock className="w-3 h-3" /> End-to-End Encrypted • On-Platform Escrow Only
+                        <Lock className="w-3 h-3" /> End-to-End Encrypted • Buyer: {activeThread.buyer?.full_name}
                       </div>
                       <h3 className="text-sm font-bold text-slate-900">{activeThread.services?.title}</h3>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="text-right">
-                        <span className="text-[10px] uppercase text-slate-400 block">Agreed Price</span>
-                        <span className="text-sm font-bold text-emerald-900">
-                          {formatCurrency(
-                            activeThread.agreed_price_ngn || activeThread.services?.price_ngn,
-                            currency
-                          )}
-                        </span>
-                      </div>
-                      {activeThread.buyer_id === session.user.id && (
+                    <div className="flex items-center gap-2">
+                      {activeThread.buyer_id === session.user.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReportTarget({
+                                mode: 'BUYER_REPORT_SELLER',
+                                targetUserId: activeThread.seller_id,
+                                targetName: activeThread.seller?.full_name || 'Seller',
+                              })
+                            }
+                            className="border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold px-2.5 py-2 rounded-lg"
+                          >
+                            Report Seller
+                          </button>
+                          <button
+                            onClick={() => {
+                              setHireCustomPriceNgn(
+                                activeThread.agreed_price_ngn || activeThread.services?.price_ngn
+                              );
+                              setHireModalService({
+                                ...activeThread.services,
+                                seller_id: activeThread.seller_id,
+                                city: 'Agreed via Chat',
+                                profiles: activeThread.seller,
+                              });
+                            }}
+                            className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                          >
+                            Lock in Escrow
+                          </button>
+                        </>
+                      ) : (
                         <button
-                          onClick={() => {
-                            setHireCustomPriceNgn(
-                              activeThread.agreed_price_ngn || activeThread.services?.price_ngn
-                            );
-                            setHireModalService({
-                              ...activeThread.services,
-                              seller_id: activeThread.seller_id,
-                              city: 'Agreed via Chat',
-                              profiles: activeThread.seller,
-                            });
-                          }}
-                          className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                          type="button"
+                          onClick={() =>
+                            setReportTarget({
+                              mode: 'SELLER_ISSUE_TO_MOD',
+                              targetUserId: session.user.id,
+                              targetName: MODERATOR_EMAIL,
+                            })
+                          }
+                          className="border border-amber-300 bg-amber-50 text-amber-950 text-xs font-semibold px-2.5 py-2 rounded-lg"
                         >
-                          Lock in Escrow
+                          Contact Moderator
                         </button>
                       )}
                     </div>
@@ -1427,6 +1805,11 @@ export default function App() {
                   <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[340px] bg-stone-50/40">
                     {decryptedMessages.map((m) => {
                       const mine = m.sender_id === session.user.id;
+                      const senderName =
+                        m.sender_id === activeThread.buyer_id
+                          ? `Buyer (${activeThread.buyer?.full_name || 'Buyer'})`
+                          : activeThread.seller?.full_name || 'Seller';
+
                       return (
                         <div
                           key={m.id}
@@ -1434,6 +1817,9 @@ export default function App() {
                             mine ? 'ml-auto items-end' : 'mr-auto items-start'
                           }`}
                         >
+                          <span className="text-[10px] font-semibold text-slate-500 mb-0.5 px-1">
+                            {senderName}
+                          </span>
                           <div
                             className={`rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
                               mine
@@ -1456,7 +1842,7 @@ export default function App() {
                                 </div>
                                 {m.is_offer_accepted ? (
                                   <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-950">
-                                    ✓ Accepted
+                                    ✓ Accepted by Buyer {activeThread.buyer?.full_name || ''}
                                   </span>
                                 ) : (
                                   !mine && (
@@ -1478,7 +1864,6 @@ export default function App() {
                     <div ref={chatBottomRef} />
                   </div>
 
-                  {/* Red Violation Alert & Refusal Escalation to Moderator */}
                   {policyViolation && (
                     <div className="mx-3 mt-2 p-3 rounded-xl bg-red-600 text-white text-xs space-y-2">
                       <div className="flex items-start gap-2 font-semibold">
@@ -1563,21 +1948,36 @@ export default function App() {
         {/* SELLER STUDIO */}
         {activeTab === 'seller-studio' && profile && (
           <div className="max-w-2xl mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
-            <div className="flex items-center gap-4 pb-6 mb-6 border-b border-stone-100">
-              <img
-                src={profile.avatar_url}
-                alt={profile.full_name}
-                className="w-14 h-14 rounded-full object-cover border border-stone-300"
-              />
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
-                <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
-                  <FileCheck2 className="w-3.5 h-3.5" /> Verified Seller • {profile.city}
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  Last delivery: {formatLastDelivery(profile.last_delivery_at)}
-                </p>
+            <div className="flex items-center justify-between gap-4 pb-6 mb-6 border-b border-stone-100">
+              <div className="flex items-center gap-4">
+                <img
+                  src={profile.avatar_url}
+                  alt={profile.full_name}
+                  className="w-14 h-14 rounded-full object-cover border border-stone-300"
+                />
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
+                  <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
+                    <FileCheck2 className="w-3.5 h-3.5" /> Verified Seller • {profile.city} • {profile.completed_jobs || 0} Completed Jobs
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    10% Platform Commission on Seller Orders • Last delivery: {formatLastDelivery(profile.last_delivery_at)}
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setReportTarget({
+                    mode: 'SELLER_ISSUE_TO_MOD',
+                    targetUserId: session.user.id,
+                    targetName: MODERATOR_EMAIL,
+                  })
+                }
+                className="bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg"
+              >
+                Reach Moderator
+              </button>
             </div>
 
             <h3 className="text-base font-bold text-slate-900 mb-4">Publish a New Service</h3>
@@ -1626,7 +2026,7 @@ export default function App() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
                   <select
@@ -1639,6 +2039,22 @@ export default function App() {
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fulfillment Mode</label>
+                  <select
+                    value={newFulfillment}
+                    onChange={(e) => setNewFulfillment(e.target.value)}
+                    className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                  >
+                    {FULFILLMENT_MODES.map((fm) => (
+                      <option key={fm} value={fm}>{fm}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Base Rate (NGN ₦)</label>
                   <input
@@ -1662,7 +2078,29 @@ export default function App() {
                     className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Service Area / Landmark</label>
+                  <input
+                    type="text"
+                    value={newServiceArea}
+                    onChange={(e) => setNewServiceArea(e.target.value)}
+                    placeholder="e.g. Ikeja / Wuse II"
+                    className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
+
+              {newPriceNgn && Number(newPriceNgn) > 0 && (
+                <div className="bg-stone-50 border border-stone-200 rounded-xl p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span>Order Rate: <strong>{formatCurrency(Number(newPriceNgn), currency)}</strong></span>
+                  <span className="text-slate-600">
+                    10% Platform Fee: <strong>{formatCurrency(calcFeeAndPayout(newPriceNgn).fee, currency)}</strong>
+                  </span>
+                  <span className="text-emerald-900">
+                    Your Net Payout (90%): <strong>{formatCurrency(calcFeeAndPayout(newPriceNgn).net, currency)}</strong>
+                  </span>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Scope of Work</label>
@@ -1689,11 +2127,28 @@ export default function App() {
         {/* USER-SCOPED ESCROW VAULT */}
         {activeTab === 'escrow' && session && (
           <div className="max-w-4xl mx-auto">
-            <div className="mb-6">
-              <h2 className="text-xl font-bold text-slate-900">{t(lang, 'myEscrow')}</h2>
-              <p className="text-xs text-slate-500">
-                Only escrow contracts attached to your account are shown here.
-              </p>
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">{t(lang, 'myEscrow')}</h2>
+                <p className="text-xs text-slate-500">
+                  Only escrow contracts attached to your account are shown here • 10% platform commission deducted from seller order total.
+                </p>
+              </div>
+              {isSeller && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReportTarget({
+                      mode: 'SELLER_ISSUE_TO_MOD',
+                      targetUserId: session.user.id,
+                      targetName: MODERATOR_EMAIL,
+                    })
+                  }
+                  className="bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg"
+                >
+                  Escalate Order Issue to Moderator
+                </button>
+              )}
             </div>
 
             {myOrders.length === 0 ? (
@@ -1704,7 +2159,9 @@ export default function App() {
               <div className="space-y-4">
                 {myOrders.map((ord) => {
                   const isBuyer = ord.buyer_id === session.user.id;
-                  const isSeller = ord.seller_id === session.user.id;
+                  const isSellerOrder = ord.seller_id === session.user.id;
+                  const alreadyReviewed = reviewedOrderIds.has(ord.id);
+                  const { gross, fee, net } = calcFeeAndPayout(ord.amount_ngn);
 
                   return (
                     <div
@@ -1713,24 +2170,44 @@ export default function App() {
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-900">
+                          <div className="flex flex-wrap items-center gap-2 mb-1">
+                            <span
+                              className={`text-xs font-bold uppercase px-2 py-0.5 rounded ${
+                                ord.status === 'DISPUTED'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
                               {ord.status.replace(/_/g, ' ')}
                             </span>
-                            <span className="text-xs text-slate-400">
-                              {isBuyer ? `Seller: ${ord.seller?.full_name}` : `Buyer: ${ord.buyer?.full_name}`}
+                            <span className="text-xs font-semibold text-slate-700">
+                              Buyer: {ord.buyer?.full_name || 'Buyer'}
+                            </span>
+                            <span className="text-xs text-slate-400">•</span>
+                            <span className="text-xs text-slate-500">
+                              Seller: {ord.seller?.full_name || 'Seller'}
                             </span>
                           </div>
                           <h3 className="text-base font-bold text-slate-900">{ord.services?.title}</h3>
                           <p className="text-xs text-slate-600 mt-1">{ord.requirements}</p>
+                          <p className="text-[11px] text-slate-500 mt-1.5">
+                            Order Total: <strong>{formatCurrency(gross, currency)}</strong> • 10% Platform Fee:{' '}
+                            <strong>{formatCurrency(fee, currency)}</strong> • Seller Net (90%):{' '}
+                            <strong className="text-emerald-900">{formatCurrency(net, currency)}</strong>
+                          </p>
+                          {ord.dispute_reason && (
+                            <p className="text-xs text-red-700 font-medium mt-1">
+                              Dispute Note: {ord.dispute_reason}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex flex-col sm:items-end gap-2">
                           <span className="text-lg font-bold text-slate-900">
-                            {formatCurrency(ord.amount_ngn, currency)}
+                            {formatCurrency(gross, currency)}
                           </span>
 
-                          {isSeller && ord.status === 'FUNDED_IN_ESCROW' && (
+                          {isSellerOrder && ord.status === 'FUNDED_IN_ESCROW' && (
                             <button
                               onClick={() => setProofOrderId(ord.id)}
                               className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-emerald-900 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
@@ -1748,13 +2225,39 @@ export default function App() {
                             </button>
                           )}
 
-                          {isBuyer && ord.status === 'RELEASED' && (
+                          {(ord.status === 'FUNDED_IN_ESCROW' || ord.status === 'DELIVERED') && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReportTarget({
+                                  mode: 'ESCROW_DISPUTE',
+                                  orderId: ord.id,
+                                  orderTitle: ord.services?.title || 'Escrow Order',
+                                  buyerId: ord.buyer_id,
+                                  sellerId: ord.seller_id,
+                                  targetUserId: isBuyer ? ord.seller_id : ord.buyer_id,
+                                  targetName: isBuyer ? ord.seller?.full_name : ord.buyer?.full_name,
+                                })
+                              }
+                              className="border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold px-3 py-1.5 rounded-lg"
+                            >
+                              Raise Escrow Dispute
+                            </button>
+                          )}
+
+                          {isBuyer && ord.status === 'RELEASED' && !alreadyReviewed && (
                             <button
                               onClick={() => setReviewOrder(ord)}
                               className="inline-flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-3.5 py-2 rounded-lg"
                             >
-                              <Star className="w-3.5 h-3.5" /> {t(lang, 'leaveReview')}
+                              <Star className="w-3.5 h-3.5" /> Rate & Review (1x Per Order)
                             </button>
+                          )}
+
+                          {isBuyer && ord.status === 'RELEASED' && alreadyReviewed && (
+                            <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded">
+                              ✓ Reviewed for this order
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1782,26 +2285,25 @@ export default function App() {
           </div>
         )}
 
-        {/* MODERATOR ESCROW & POLICY VIOLATION DESK (omoopeola1@gmail.com only) */}
+        {/* MODERATOR ESCROW, BAD RATINGS & REPORTS DESK */}
         {activeTab === 'moderator' && isModerator && (
           <div className="max-w-5xl mx-auto space-y-8">
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
               <h2 className="text-lg font-bold text-amber-950 flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Escrow & Policy Desk
+                <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Release escrow payouts or warn/flag accounts that refuse off-platform contact/payment blocks.
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (< 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
               </p>
             </div>
 
-            {/* Refused Off-Platform / Social / WhatsApp Attempts */}
             <section>
               <h3 className="text-base font-bold text-slate-900 mb-3">
-                Policy Refusal Alerts ({moderationFlags.length})
+                Alerts, Disputes, Bad Ratings (< 3.9) & Reports ({moderationFlags.length})
               </h3>
               {moderationFlags.length === 0 ? (
                 <div className="bg-white border border-stone-200 rounded-xl p-6 text-xs text-slate-500">
-                  No refused policy violations reported yet.
+                  No flags or reports yet.
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1811,19 +2313,24 @@ export default function App() {
                       className="bg-white border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div className="space-y-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded bg-red-100 text-red-800">
-                            {fl.status}
+                            {fl.report_type || 'FLAG'} • {fl.status}
                           </span>
                           <span className="text-xs font-bold text-slate-900">
-                            {fl.offender?.full_name} ({fl.offender?.email})
+                            Target: {fl.offender?.full_name} ({fl.offender?.email})
                           </span>
+                          {fl.reporter && (
+                            <span className="text-[11px] text-slate-500">
+                              By: {fl.reporter.full_name} ({fl.reporter.role})
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-500">
                             Warnings: {fl.offender?.warning_count || 0} • Flagged: {fl.offender?.is_flagged ? 'Yes' : 'No'}
                           </span>
                         </div>
-                        <p className="text-xs font-semibold text-red-700">Violation: {fl.reason}</p>
-                        <p className="text-xs text-slate-600">Refused message preview: “{fl.attempted_preview}”</p>
+                        <p className="text-xs font-semibold text-red-700">{fl.reason}</p>
+                        <p className="text-xs text-slate-600">Details: “{fl.attempted_preview}”</p>
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1846,42 +2353,47 @@ export default function App() {
               )}
             </section>
 
-            {/* Escrow Release Controls */}
             <section>
               <h3 className="text-base font-bold text-slate-900 mb-3">Escrow Contracts</h3>
               <div className="space-y-3">
-                {moderatorOrders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">
-                          {ord.status.replace(/_/g, ' ')}
-                        </span>
-                        <span className="text-xs text-slate-500">
-                          {ord.buyer?.email} → {ord.seller?.email}
-                        </span>
+                {moderatorOrders.map((ord) => {
+                  const { gross, fee, net } = calcFeeAndPayout(ord.amount_ngn);
+                  return (
+                    <div
+                      key={ord.id}
+                      className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                            {ord.status.replace(/_/g, ' ')}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            Buyer: {ord.buyer?.full_name} ({ord.buyer?.email}) → Seller: {ord.seller?.full_name} ({ord.seller?.email})
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900">{ord.services?.title}</h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Gross: {formatCurrency(gross, currency)} • 10% Fee: {formatCurrency(fee, currency)} • Seller Net: {formatCurrency(net, currency)}
+                        </p>
                       </div>
-                      <h3 className="text-sm font-bold text-slate-900">{ord.services?.title}</h3>
-                    </div>
 
-                    <div className="flex items-center gap-3">
-                      <span className="text-base font-bold text-slate-900">
-                        {formatCurrency(ord.amount_ngn, currency)}
-                      </span>
-                      {ord.status !== 'RELEASED' && (
-                        <button
-                          onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true, ord)}
-                          className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-                        >
-                          Moderator Release Payout
-                        </button>
-                      )}
+                      <div className="flex items-center gap-3">
+                        <span className="text-base font-bold text-slate-900">
+                          {formatCurrency(gross, currency)}
+                        </span>
+                        {ord.status !== 'RELEASED' && (
+                          <button
+                            onClick={() => updateEscrowStatus(ord.id, 'RELEASED', true, ord)}
+                            className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                          >
+                            Release (Net {formatCurrency(net, currency)})
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           </div>
@@ -2096,7 +2608,7 @@ export default function App() {
         )}
       </main>
 
-      {/* SELLER PROFILE MODAL (Ratings, Reviews & Time of Last Delivery) */}
+      {/* SELLER PROFILE MODAL (Ratings Breakdown, Completed Jobs, Last Delivery & Profile Link) */}
       {inspectedSeller && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-stone-200 space-y-4">
@@ -2116,7 +2628,8 @@ export default function App() {
                   </h3>
                   <p className="text-xs text-slate-500">
                     {inspectedSeller.seller?.city} • Rating:{' '}
-                    <strong>{Math.max(3.9, Number(inspectedSeller.service?.rating || 5)).toFixed(1)} ★</strong>
+                    <strong>{Number(inspectedSeller.service?.rating || 5).toFixed(1)} ★</strong> •{' '}
+                    <strong>{inspectedSeller.service?.completed_jobs ?? inspectedSeller.seller?.completed_jobs ?? 0}</strong> Completed Jobs
                   </p>
                   <p className="text-xs text-emerald-800 font-medium mt-0.5">
                     Last Delivery: {formatLastDelivery(inspectedSeller.seller?.last_delivery_at)}
@@ -2131,19 +2644,52 @@ export default function App() {
               </button>
             </div>
 
+            {(() => {
+              const list = reviewsByService[inspectedSeller.service?.id] || [];
+              const goodCount = list.filter((r) => Number(r.rating) >= 3.9).length;
+              const badCount = list.filter((r) => Number(r.rating) < 3.9).length;
+              return (
+                <div className="grid grid-cols-2 gap-2 text-center bg-stone-50 p-2.5 rounded-xl border border-stone-100 text-xs">
+                  <div>
+                    <span className="text-slate-500 block text-[11px]">Good Ratings (3.9–5.0)</span>
+                    <strong className="text-emerald-900">{goodCount}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block text-[11px]">Below 3.9 Ratings</span>
+                    <strong className="text-red-700">{badCount}</strong>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex items-center justify-between gap-2 bg-stone-50 border border-stone-200 rounded-lg px-3 py-2 text-[11px]">
+              <span className="truncate text-slate-600">
+                {getSellerProfileUrl(inspectedSeller.service?.seller_id)}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleCopySellerProfileLink(inspectedSeller.service?.seller_id)}
+                className="font-bold text-emerald-900 shrink-0"
+              >
+                {copiedProfileId === inspectedSeller.service?.seller_id ? 'Copied!' : 'Copy Link'}
+              </button>
+            </div>
+
             <div className="border-t border-stone-100 pt-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                Buyer Reviews (3.9 – 5.0 Scale)
+                Buyer Reviews
               </h4>
               {(reviewsByService[inspectedSeller.service?.id] || []).length === 0 ? (
                 <p className="text-xs text-slate-500">Verified specialist (5.0 ★ default).</p>
               ) : (
-                <div className="space-y-2 max-h-48 overflow-y-auto">
+                <div className="space-y-2 max-h-40 overflow-y-auto">
                   {(reviewsByService[inspectedSeller.service?.id] || []).map((rev) => (
                     <div key={rev.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-100">
                       <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
                         <span>{rev.buyer?.full_name || 'Verified Buyer'}</span>
-                        <span>{Number(rev.rating).toFixed(1)} ★</span>
+                        <span className={Number(rev.rating) < 3.9 ? 'text-red-700' : 'text-emerald-900'}>
+                          {Number(rev.rating).toFixed(1)} ★ {Number(rev.rating) < 3.9 ? '(Bad)' : '(Good)'}
+                        </span>
                       </div>
                       <p className="text-xs text-slate-600 mt-1">{rev.comment}</p>
                     </div>
@@ -2151,11 +2697,94 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {session && session.user.id !== inspectedSeller.service?.seller_id && !isSeller && (
+              <div className="pt-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => handleToggleSaveSeller(inspectedSeller.service?.seller_id)}
+                  className="text-xs font-bold text-emerald-900 hover:underline"
+                >
+                  {savedSellerIds.has(inspectedSeller.service?.seller_id) ? '✓ Saved Seller' : '+ Save Seller'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const s = inspectedSeller;
+                    setInspectedSeller(null);
+                    setReportTarget({
+                      mode: 'BUYER_REPORT_SELLER',
+                      targetUserId: s.service?.seller_id,
+                      targetName: s.seller?.full_name || 'Seller',
+                    });
+                  }}
+                  className="text-xs font-bold text-red-700 hover:underline"
+                >
+                  Report Seller to Moderator
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* ESCROW CHECKOUT MODAL */}
+      {/* BUYER REPORT SELLER / SELLER ISSUE / ESCROW DISPUTE MODAL */}
+      {reportTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+            <h3 className="text-base font-bold text-slate-900 mb-1">
+              {reportTarget.mode === 'ESCROW_DISPUTE'
+                ? `Dispute Escrow: ${reportTarget.orderTitle}`
+                : reportTarget.mode === 'SELLER_ISSUE_TO_MOD'
+                ? 'Escalate Issue to Moderator'
+                : `Report Seller: ${reportTarget.targetName}`}
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              Sent directly to Moderator ({MODERATOR_EMAIL}).
+            </p>
+            <form onSubmit={handleSubmitReportOrIssue} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Topic / Reason</label>
+                <input
+                  type="text"
+                  required
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Details</label>
+                <textarea
+                  rows={3}
+                  required
+                  value={reportDetails}
+                  onChange={(e) => setReportDetails(e.target.value)}
+                  className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReportTarget(null)}
+                  className="px-3.5 py-2 text-xs font-semibold text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReport}
+                  className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                >
+                  {submittingReport ? 'Sending...' : 'Send to Moderator'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ESCROW CHECKOUT MODAL (With 10% Platform Commission Breakdown) */}
       {hireModalService && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
@@ -2164,7 +2793,7 @@ export default function App() {
             </div>
             <h3 className="text-lg font-bold text-slate-900 mb-1">{hireModalService.title}</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Specialist: {hireModalService.profiles?.full_name}
+              Buyer: {profile?.full_name || session?.user?.email} • Specialist: {hireModalService.profiles?.full_name}
             </p>
 
             <form onSubmit={handleCreateEscrowOrder} className="space-y-4">
@@ -2181,11 +2810,23 @@ export default function App() {
                 />
               </div>
 
-              <div className="bg-stone-50 p-3 rounded-lg border border-stone-200 flex items-center justify-between">
-                <span className="text-xs text-slate-600">Escrow Lock Amount ({currency})</span>
-                <span className="text-base font-bold text-slate-900">
-                  {formatCurrency(hireCustomPriceNgn ?? hireModalService.price_ngn, currency)}
-                </span>
+              <div className="bg-stone-50 p-3.5 rounded-xl border border-stone-200 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600">Order Escrow Amount ({currency})</span>
+                  <span className="text-sm font-bold text-slate-900">
+                    {formatCurrency(hireBreakdown.gross, currency)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-500">
+                  <span className="inline-flex items-center gap-1">
+                    <Percent className="w-3 h-3" /> Platform Fee (10% of Seller Order)
+                  </span>
+                  <span>{formatCurrency(hireBreakdown.fee, currency)}</span>
+                </div>
+                <div className="flex items-center justify-between text-emerald-900 font-semibold pt-1 border-t border-stone-200">
+                  <span>Seller Net Payout (90%)</span>
+                  <span>{formatCurrency(hireBreakdown.net, currency)}</span>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -2262,23 +2903,26 @@ export default function App() {
         </div>
       )}
 
-      {/* BUYER REVIEW & RATING MODAL (3.9 to 5.0) */}
+      {/* BUYER REVIEW & RATING MODAL */}
       {reviewOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
-            <h3 className="text-base font-bold text-slate-900 mb-1">Leave Buyer Review & Rating</h3>
+            <h3 className="text-base font-bold text-slate-900 mb-1">Leave Rating & Review (Once Per Order)</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Good ratings on LSHUB scale from <strong>3.9</strong> to <strong>5.0</strong>.
+              Good ratings start at <strong>3.9</strong> (up to <strong>5.0</strong>). Ratings below <strong>3.9</strong> count as a bad rating and notify the moderator.
             </p>
             <form onSubmit={handleSubmitReview} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Rating (3.9 – 5.0): <strong>{Number(ratingScore).toFixed(1)} ★</strong>
+                  Rating (0.0 – 5.0):{' '}
+                  <strong className={Number(ratingScore) < 3.9 ? 'text-red-700' : 'text-emerald-900'}>
+                    {Number(ratingScore).toFixed(1)} ★ ({Number(ratingScore) < 3.9 ? 'Bad Rating' : 'Good Rating'})
+                  </strong>
                 </label>
                 <input
                   type="number"
                   step="0.1"
-                  min="3.9"
+                  min="0.0"
                   max="5.0"
                   required
                   value={ratingScore}
@@ -2309,7 +2953,7 @@ export default function App() {
                   disabled={submittingReview}
                   className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
                 >
-                  {submittingReview ? 'Submitting...' : 'Publish Review'}
+                  {submittingReview ? 'Submitting...' : 'Submit Review'}
                 </button>
               </div>
             </form>
@@ -2329,7 +2973,7 @@ export default function App() {
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            No Off-Platform Payments • 19 Currencies • 9 Languages • End-to-End Encrypted Escrow
+            10% Seller Escrow Fee • 19 Currencies • 9 Languages • End-to-End Encrypted Escrow
           </p>
         </div>
       </footer>

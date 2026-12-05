@@ -195,21 +195,21 @@ export default function App() {
   const [settingsSavedMsg, setSettingsSavedMsg] = useState('');
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      if (session) {
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      setSession(initialSession);
+      if (initialSession) {
         setShowHomeLangFlag(false);
-        initializeUserSession(session.user.id);
+        initializeUserSession(initialSession.user.id);
       } else {
         setShowHomeLangFlag(true);
       }
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      if (session) {
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession) {
         setShowHomeLangFlag(false);
-        initializeUserSession(session.user.id);
+        initializeUserSession(nextSession.user.id);
       } else {
         setProfile(null);
         setMyPrivateJwk(null);

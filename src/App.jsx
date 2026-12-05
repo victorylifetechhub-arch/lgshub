@@ -30,7 +30,8 @@ import {
   Bookmark,
   Percent,
   Truck,
-  Briefcase
+  Briefcase,
+  RefreshCw
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -161,6 +162,7 @@ export default function App() {
   const [offerInputNgn, setOfferInputNgn] = useState('');
   const [showOfferBox, setShowOfferBox] = useState(false);
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [syncingKey, setSyncingKey] = useState(false);
   const [policyViolation, setPolicyViolation] = useState(null);
   const [refusalNotified, setRefusalNotified] = useState(false);
   const chatBottomRef = useRef(null);
@@ -298,6 +300,22 @@ export default function App() {
 
     return () => supabase.removeChannel(channel);
   }, [activeThread, myPrivateJwk]);
+
+  async function handleRotateEncryptionKey() {
+    if (!session?.user?.id) return;
+    setSyncingKey(true);
+    try {
+      const freshPriv = await ensureUserKeyPair(session.user.id, true);
+      setMyPrivateJwk(freshPriv);
+      await fetchChatThreads(session.user.id);
+      if (activeThread) {
+        await loadAndDecryptMessages(activeThread);
+      }
+      alert('Encryption key synced for this device. New messages will decrypt normally.');
+    } finally {
+      setSyncingKey(false);
+    }
+  }
 
   async function fetchSavedSellers(userId) {
     const { data } = await supabase
@@ -1078,7 +1096,9 @@ export default function App() {
       fetchMyEscrowOrders(session.user.id);
     }
     fetchServices();
-    fetchUserProfile(session?.user?.id);
+    if (session?.user?.id) {
+      fetchUserProfile(session.user.id);
+    }
   }
 
   async function handleSubmitReview(e) {
@@ -1692,8 +1712,20 @@ export default function App() {
         {activeTab === 'chat' && session && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
             <div className="border-r border-stone-200 bg-stone-50 p-4">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900 mb-4">
-                <MessageSquareLock className="w-4 h-4" /> E2EE Conversations
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900">
+                  <MessageSquareLock className="w-4 h-4" /> E2EE Conversations
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRotateEncryptionKey}
+                  disabled={syncingKey}
+                  title="Sync / refresh encryption key for this browser"
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2 py-1 rounded-md disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingKey ? 'animate-spin' : ''}`} />
+                  {syncingKey ? 'Syncing...' : 'Sync Key'}
+                </button>
               </div>
               {threads.length === 0 ? (
                 <p className="text-xs text-slate-500">No conversations yet.</p>
@@ -1752,6 +1784,16 @@ export default function App() {
                     </div>
 
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRotateEncryptionKey}
+                        disabled={syncingKey}
+                        className="inline-flex items-center gap-1 border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 text-xs font-semibold px-2.5 py-2 rounded-lg"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${syncingKey ? 'animate-spin' : ''}`} />
+                        Sync Key
+                      </button>
+
                       {activeThread.buyer_id === session.user.id ? (
                         <>
                           <button

@@ -2393,13 +2393,13 @@ export default function App() {
                 <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (< 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>.Review bad ratings(&lt; 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
               </p>
             </div>
 
             <section>
               <h3 className="text-base font-bold text-slate-900 mb-3">
-                Alerts, Disputes, Bad Ratings (< 3.9) & Reports ({moderationFlags.length})
+                Alerts, Disputes, Bad Ratings (&lt; 3.9) & Reports ({moderationFlags.length})
               </h3>
               {moderationFlags.length === 0 ? (
                 <div className="bg-white border border-stone-200 rounded-xl p-6 text-xs text-slate-500">

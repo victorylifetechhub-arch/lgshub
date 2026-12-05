@@ -299,7 +299,7 @@ export default function App() {
       .subscribe();
 
     return () => supabase.removeChannel(channel);
-  }, [activeThread, myPrivateJwk]);
+  }, [activeThread, myPrivateJwk, session?.user?.id]);
 
   async function handleRotateEncryptionKey() {
     if (!session?.user?.id) return;
@@ -418,6 +418,7 @@ export default function App() {
   }
 
   async function notifyModeratorAboutRefusal(violation, rawText) {
+    if (!session?.user?.id) return;
     await notifyModeratorFlag({
       offenderId: session.user.id,
       reporterId: session.user.id,
@@ -432,7 +433,7 @@ export default function App() {
 
   async function handleSubmitReportOrIssue(e) {
     e.preventDefault();
-    if (!session || !reportTarget) return;
+    if (!session?.user?.id || !reportTarget) return;
     setSubmittingReport(true);
 
     const isSellerIssue = reportTarget.mode === 'SELLER_ISSUE_TO_MOD';
@@ -682,7 +683,7 @@ export default function App() {
   }
 
   async function openNegotiationChat(service) {
-    if (!session) {
+    if (!session?.user?.id) {
       setActiveTab('auth');
       return;
     }
@@ -740,6 +741,7 @@ export default function App() {
   }
 
   async function loadAndDecryptMessages(thread) {
+    if (!session?.user?.id) return;
     const peer = thread.buyer_id === session.user.id ? thread.seller : thread.buyer;
     if (!peer?.public_key || !myPrivateJwk) return;
 
@@ -764,7 +766,7 @@ export default function App() {
 
   async function handleSendEncryptedMessage(e) {
     e.preventDefault();
-    if (!activeThread || !myPrivateJwk) return;
+    if (!session?.user?.id || !activeThread || !myPrivateJwk) return;
     if (!chatInput.trim() && !offerInputNgn) return;
 
     const check = inspectMessagePolicy(chatInput);
@@ -821,7 +823,7 @@ export default function App() {
   }
 
   async function handleAcceptPriceOffer(msg) {
-    if (!activeThread || !msg.proposed_price_ngn) return;
+    if (!session?.user?.id || !activeThread || !msg.proposed_price_ngn) return;
 
     await supabase
       .from('encrypted_messages')
@@ -973,7 +975,7 @@ export default function App() {
 
   async function handleCreateEscrowOrder(e) {
     e.preventDefault();
-    if (!session) {
+    if (!session?.user?.id) {
       setActiveTab('auth');
       return;
     }
@@ -1012,7 +1014,7 @@ export default function App() {
 
   async function handleSubmitProofOfWork(e) {
     e.preventDefault();
-    if (!proofOrderId || !proofFile) return;
+    if (!session?.user?.id || !proofOrderId || !proofFile) return;
     setUploadingProof(true);
 
     try {
@@ -1070,15 +1072,18 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const { net } = calcFeeAndPayout(orderObj?.amount_ngn);
 
-    await supabase
-      .from('escrow_orders')
-      .update({
-        status: nextStatus,
-        seller_payout_ngn: nextStatus === 'RELEASED' ? net : undefined,
-        delivered_at: nextStatus === 'DELIVERED' || nextStatus === 'RELEASED' ? nowIso : undefined,
-        updated_at: nowIso,
-      })
-      .eq('id', orderId);
+    const payload = {
+      status: nextStatus,
+      updated_at: nowIso,
+    };
+    if (nextStatus === 'RELEASED') {
+      payload.seller_payout_ngn = net;
+      payload.delivered_at = nowIso;
+    } else if (nextStatus === 'DELIVERED') {
+      payload.delivered_at = nowIso;
+    }
+
+    await supabase.from('escrow_orders').update(payload).eq('id', orderId);
 
     if (nextStatus === 'RELEASED' && orderObj) {
       await pushNotification(
@@ -1103,7 +1108,7 @@ export default function App() {
 
   async function handleSubmitReview(e) {
     e.preventDefault();
-    if (!reviewOrder) return;
+    if (!session?.user?.id || !reviewOrder) return;
 
     if (reviewedOrderIds.has(reviewOrder.id)) {
       alert('You have already submitted a rating and review for this order.');

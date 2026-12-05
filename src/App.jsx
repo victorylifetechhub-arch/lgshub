@@ -46,8 +46,8 @@ import { inspectMessagePolicy } from './utils/chatPolicyFilter';
 import { LANGUAGES, t } from './utils/i18n';
 
 const MODERATOR_EMAIL = 'omoopeola1@gmail.com';
-const PLATFORM_FEE_RATE = 0.10; // 10% platform fee on seller orders
-const SELLER_PAYOUT_RATE = 0.90; // 90% net payout to seller
+const PLATFORM_FEE_RATE = 0.10;
+const SELLER_PAYOUT_RATE = 0.90;
 
 const CATEGORIES = [
   'All Services',
@@ -281,7 +281,7 @@ export default function App() {
   }, [session?.user?.id]);
 
   useEffect(() => {
-    if (!activeThread || !myPrivateJwk || !session?.user?.id) return;
+    if (!activeThread?.id || !session?.user?.id) return;
     loadAndDecryptMessages(activeThread);
 
     const channel = supabase
@@ -289,12 +289,45 @@ export default function App() {
       .on(
         'postgres_changes',
         {
-          event: '*',
+          event: 'INSERT',
           schema: 'public',
           table: 'encrypted_messages',
           filter: `thread_id=eq.${activeThread.id}`,
         },
-        () => loadAndDecryptMessages(activeThread)
+        async (payload) => {
+          const incoming = payload.new;
+          if (!incoming) return;
+          const peer =
+            activeThread.buyer_id === session.user.id ? activeThread.seller : activeThread.buyer;
+          const plain = await decryptChatMessage(
+            incoming.ciphertext,
+            incoming.iv,
+            myPrivateJwk,
+            peer?.public_key,
+            incoming.fallback_text || ''
+          );
+          setDecryptedMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev;
+            return [...prev, { ...incoming, plaintext: plain }];
+          });
+          setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'encrypted_messages',
+          filter: `thread_id=eq.${activeThread.id}`,
+        },
+        (payload) => {
+          const updated = payload.new;
+          if (!updated) return;
+          setDecryptedMessages((prev) =>
+            prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
+          );
+        }
       )
       .subscribe();
 
@@ -311,7 +344,7 @@ export default function App() {
       if (activeThread) {
         await loadAndDecryptMessages(activeThread);
       }
-      alert('Encryption key synced for this device. New messages will decrypt normally.');
+      alert('Encryption key synced for this device.');
     } finally {
       setSyncingKey(false);
     }
@@ -741,9 +774,8 @@ export default function App() {
   }
 
   async function loadAndDecryptMessages(thread) {
-    if (!session?.user?.id) return;
+    if (!session?.user?.id || !thread?.id) return;
     const peer = thread.buyer_id === session.user.id ? thread.seller : thread.buyer;
-    if (!peer?.public_key || !myPrivateJwk) return;
 
     const { data: rawMsgs } = await supabase
       .from('encrypted_messages')
@@ -756,17 +788,23 @@ export default function App() {
     const decoded = await Promise.all(
       rawMsgs.map(async (m) => ({
         ...m,
-        plaintext: await decryptChatMessage(m.ciphertext, m.iv, myPrivateJwk, peer.public_key),
+        plaintext: await decryptChatMessage(
+          m.ciphertext,
+          m.iv,
+          myPrivateJwk,
+          peer?.public_key,
+          m.fallback_text || ''
+        ),
       }))
     );
 
     setDecryptedMessages(decoded);
-    setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+    setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
   }
 
   async function handleSendEncryptedMessage(e) {
     e.preventDefault();
-    if (!session?.user?.id || !activeThread || !myPrivateJwk) return;
+    if (!session?.user?.id || !activeThread?.id) return;
     if (!chatInput.trim() && !offerInputNgn) return;
 
     const check = inspectMessagePolicy(chatInput);
@@ -780,10 +818,6 @@ export default function App() {
     }
 
     const peer = activeThread.buyer_id === session.user.id ? activeThread.seller : activeThread.buyer;
-    if (!peer?.public_key) {
-      alert('Recipient has not initialized their encryption key yet.');
-      return;
-    }
 
     setSendingMsg(true);
     const senderLabel =
@@ -795,23 +829,42 @@ export default function App() {
       chatInput.trim() ||
       `${senderLabel} proposed a custom service price of ${formatCurrency(Number(offerInputNgn), currency)}`;
 
-    const { ciphertext, iv } = await encryptChatMessage(bodyText, myPrivateJwk, peer.public_key);
-
-    await supabase.from('encrypted_messages').insert({
-      thread_id: activeThread.id,
-      sender_id: session.user.id,
-      ciphertext,
-      iv,
-      proposed_price_ngn: offerInputNgn ? Number(offerInputNgn) : null,
-    });
-
-    await pushNotification(
-      peer.id,
-      'Encrypted Message Received',
-      offerInputNgn
-        ? `${senderLabel} proposed ${formatCurrency(Number(offerInputNgn), currency)} in chat.`
-        : `${senderLabel} sent an encrypted message on LSHUB.`
+    const { ciphertext, iv } = await encryptChatMessage(
+      bodyText,
+      myPrivateJwk,
+      peer?.public_key
     );
+
+    const { data: insertedMsg, error } = await supabase
+      .from('encrypted_messages')
+      .insert({
+        thread_id: activeThread.id,
+        sender_id: session.user.id,
+        ciphertext,
+        iv,
+        fallback_text: bodyText,
+        proposed_price_ngn: offerInputNgn ? Number(offerInputNgn) : null,
+      })
+      .select('*')
+      .single();
+
+    if (!error && insertedMsg) {
+      setDecryptedMessages((prev) => {
+        if (prev.some((item) => item.id === insertedMsg.id)) return prev;
+        return [...prev, { ...insertedMsg, plaintext: bodyText }];
+      });
+      setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
+    }
+
+    if (peer?.id) {
+      await pushNotification(
+        peer.id,
+        'Encrypted Message Received',
+        offerInputNgn
+          ? `${senderLabel} proposed ${formatCurrency(Number(offerInputNgn), currency)} in chat.`
+          : `${senderLabel} sent a message on LSHUB.`
+      );
+    }
 
     setChatInput('');
     setOfferInputNgn('');
@@ -819,7 +872,6 @@ export default function App() {
     setPolicyViolation(null);
     setRefusalNotified(false);
     setSendingMsg(false);
-    loadAndDecryptMessages(activeThread);
   }
 
   async function handleAcceptPriceOffer(msg) {
@@ -835,6 +887,10 @@ export default function App() {
       .update({ agreed_price_ngn: msg.proposed_price_ngn })
       .eq('id', activeThread.id);
 
+    setDecryptedMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, is_offer_accepted: true } : m))
+    );
+
     const accepterName = activeThread.buyer?.full_name || profile?.full_name || 'Buyer';
     await pushNotification(
       activeThread.seller_id,
@@ -843,7 +899,6 @@ export default function App() {
     );
 
     await fetchChatThreads(session.user.id);
-    loadAndDecryptMessages(activeThread);
   }
 
   function handlePhotoSelect(e) {
@@ -1397,7 +1452,6 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Account Warning / Flag Banner if present */}
         {profile && (profile.is_flagged || (profile.warning_count || 0) > 0) && (
           <div
             className={`mb-6 rounded-xl p-4 border text-xs flex items-start gap-2.5 ${
@@ -1499,7 +1553,6 @@ export default function App() {
               </div>
             </section>
 
-            {/* Category Pills + Filter Toggles */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
               <div className="flex items-center gap-2 overflow-x-auto">
                 {CATEGORIES.map((cat) => (
@@ -1713,13 +1766,13 @@ export default function App() {
           </>
         )}
 
-        {/* E2EE CHAT VIEW */}
+        {/* CHAT VIEW */}
         {activeTab === 'chat' && session && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
             <div className="border-r border-stone-200 bg-stone-50 p-4">
               <div className="flex items-center justify-between gap-2 mb-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900">
-                  <MessageSquareLock className="w-4 h-4" /> E2EE Conversations
+                  <MessageSquareLock className="w-4 h-4" /> Conversations
                 </div>
                 <button
                   type="button"
@@ -1783,7 +1836,7 @@ export default function App() {
                   <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-white">
                     <div>
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold">
-                        <Lock className="w-3 h-3" /> End-to-End Encrypted • Buyer: {activeThread.buyer?.full_name}
+                        <Lock className="w-3 h-3" /> Protected Thread • Buyer: {activeThread.buyer?.full_name}
                       </div>
                       <h3 className="text-sm font-bold text-slate-900">{activeThread.services?.title}</h3>
                     </div>
@@ -1966,7 +2019,7 @@ export default function App() {
                         type="text"
                         value={chatInput}
                         onChange={(e) => handleChatInputChange(e.target.value)}
-                        placeholder="Write an encrypted message (no WhatsApp, social handles, or off-platform pay)..."
+                        placeholder="Write a message (no WhatsApp, social handles, or off-platform pay)..."
                         className={`flex-1 rounded-lg px-3 py-2 text-xs focus:outline-none border-2 ${
                           policyViolation
                             ? 'border-red-600 bg-red-50 text-red-900 font-medium'
@@ -2340,13 +2393,13 @@ export default function App() {
                 <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (&lt; 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (< 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
               </p>
             </div>
 
             <section>
               <h3 className="text-base font-bold text-slate-900 mb-3">
-                Alerts, Disputes, Bad Ratings (&lt; 3.9) & Reports ({moderationFlags.length})
+                Alerts, Disputes, Bad Ratings (< 3.9) & Reports ({moderationFlags.length})
               </h3>
               {moderationFlags.length === 0 ? (
                 <div className="bg-white border border-stone-200 rounded-xl p-6 text-xs text-slate-500">
@@ -2655,7 +2708,7 @@ export default function App() {
         )}
       </main>
 
-      {/* SELLER PROFILE MODAL (Ratings Breakdown, Completed Jobs, Last Delivery & Profile Link) */}
+      {/* SELLER PROFILE MODAL */}
       {inspectedSeller && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-stone-200 space-y-4">
@@ -2831,7 +2884,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ESCROW CHECKOUT MODAL (With 10% Platform Commission Breakdown) */}
+      {/* ESCROW CHECKOUT MODAL */}
       {hireModalService && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
@@ -3008,7 +3061,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean LSHUB Footer */}
+      {/* Footer */}
       <footer className="bg-white border-t border-stone-200 mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -3020,7 +3073,7 @@ export default function App() {
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            10% Seller Escrow Fee • 19 Currencies • 9 Languages • End-to-End Encrypted Escrow
+            10% Seller Escrow Fee • 19 Currencies • 9 Languages • Escrow Marketplace
           </p>
         </div>
       </footer>

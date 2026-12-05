@@ -31,7 +31,9 @@ import {
   Percent,
   Truck,
   Briefcase,
-  RefreshCw
+  RefreshCw,
+  Store,
+  BriefcaseBusiness
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -154,7 +156,7 @@ export default function App() {
   const [reviewComment, setReviewComment] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
 
-  // E2EE Chat & Red Policy Violation state
+  // Chat & Red Policy Violation state
   const [threads, setThreads] = useState([]);
   const [activeThread, setActiveThread] = useState(null);
   const [decryptedMessages, setDecryptedMessages] = useState([]);
@@ -665,7 +667,7 @@ export default function App() {
 
       await pushNotification(
         targetId,
-        'Official Moderator Warning (LSHUB)',
+        'Official Moderator Warning (Crowglo)',
         `Moderator ${MODERATOR_EMAIL} issued Warning #${nextWarnings} regarding: ${flagRow.reason}.`
       );
     } else if (actionType === 'FLAG') {
@@ -686,7 +688,7 @@ export default function App() {
       await pushNotification(
         targetId,
         'Account Flagged by Moderator',
-        `Your LSHUB account has been flagged by ${MODERATOR_EMAIL} following review of: ${flagRow.reason}.`
+        `Your Crowglo account has been flagged by ${MODERATOR_EMAIL} following review of: ${flagRow.reason}.`
       );
     }
 
@@ -764,7 +766,7 @@ export default function App() {
       const senderBuyerName = profile?.full_name || session.user.email || 'A buyer';
       await pushNotification(
         service.seller_id,
-        'New Encrypted Negotiation',
+        'New Negotiation Message',
         `${senderBuyerName} started a chat on "${service.title}".`
       );
       await fetchChatThreads(session.user.id);
@@ -859,10 +861,10 @@ export default function App() {
     if (peer?.id) {
       await pushNotification(
         peer.id,
-        'Encrypted Message Received',
+        'New Message Received',
         offerInputNgn
           ? `${senderLabel} proposed ${formatCurrency(Number(offerInputNgn), currency)} in chat.`
-          : `${senderLabel} sent a message on LSHUB.`
+          : `${senderLabel} sent a message on Crowglo.`
       );
     }
 
@@ -1197,7 +1199,7 @@ export default function App() {
     const reviewerName = profile?.full_name || session.user.email || 'A buyer';
     await pushNotification(
       reviewOrder.seller_id,
-      isBad ? 'Bad Rating (< 3.9) Received' : 'New Buyer Rating Received',
+      isBad ? 'Bad Rating (&lt; 3.9) Received' : 'New Buyer Rating Received',
       `${reviewerName} left a ${clampedRating.toFixed(1)}★ rating on "${reviewOrder.services?.title}".`
     );
 
@@ -1272,23 +1274,26 @@ export default function App() {
   const hireBreakdown = calcFeeAndPayout(hireCustomPriceNgn ?? hireModalService?.price_ngn ?? 0);
 
   return (
-    <div className="min-h-screen bg-stone-50 text-slate-900 font-sans flex flex-col">
+    <div className="min-h-dvh bg-stone-50 text-slate-900 font-sans flex flex-col overflow-x-hidden pb-20 md:pb-0">
       {/* Top Navigation */}
-      <header className="sticky top-0 z-40 bg-white border-b border-stone-200">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <header
+        className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-stone-200"
+        style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      >
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div
             onClick={() => setActiveTab('marketplace')}
-            className="flex items-center gap-2.5 cursor-pointer"
+            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0"
           >
-            <div className="w-9 h-9 rounded-lg bg-emerald-900 text-amber-400 flex items-center justify-center font-bold tracking-tight text-sm">
-              LS
+            <div className="w-9 h-9 rounded-lg bg-emerald-900 text-amber-400 flex items-center justify-center font-bold tracking-tight text-sm shrink-0">
+              CG
             </div>
-            <div>
-              <span className="font-bold text-lg tracking-tight text-slate-900 block leading-none">
-                Lekkxy Service Hub
+            <div className="min-w-0">
+              <span className="font-bold text-base sm:text-lg tracking-tight text-slate-900 block leading-none truncate">
+                Crowglo
               </span>
-              <span className="text-[11px] font-medium uppercase tracking-widest text-emerald-800">
-                LSHUB Escrow Marketplace
+              <span className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-emerald-800 truncate block">
+                Hire verified African skills and specialist
               </span>
             </div>
           </div>
@@ -1363,9 +1368,9 @@ export default function App() {
             )}
           </nav>
 
-          <div className="flex items-center gap-2.5 relative">
-            <div className="flex items-center gap-1.5 bg-stone-100 border border-stone-200 rounded-lg px-2.5 py-1.5">
-              <Globe className="w-3.5 h-3.5 text-slate-500" />
+          <div className="flex items-center gap-1.5 sm:gap-2.5 relative shrink-0">
+            <div className="flex items-center gap-1 bg-stone-100 border border-stone-200 rounded-lg px-2 py-1.5">
+              <Globe className="w-3.5 h-3.5 text-slate-500 hidden sm:block" />
               <select
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
@@ -1398,7 +1403,7 @@ export default function App() {
             )}
 
             {showNotifPanel && session && (
-              <div className="absolute right-0 top-12 w-80 bg-white border border-stone-200 rounded-xl shadow-lg p-3 z-50">
+              <div className="absolute right-0 top-12 w-72 sm:w-80 bg-white border border-stone-200 rounded-xl shadow-lg p-3 z-50">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-stone-100">
                   <span className="text-xs font-bold text-slate-900">Notifications</span>
                   <button
@@ -1424,7 +1429,7 @@ export default function App() {
             )}
 
             {session ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 {profile?.avatar_url && (
                   <img
                     src={profile.avatar_url}
@@ -1434,15 +1439,16 @@ export default function App() {
                 )}
                 <button
                   onClick={() => supabase.auth.signOut()}
-                  className="text-xs font-medium text-slate-600 hover:text-red-700 flex items-center gap-1"
+                  className="text-xs font-medium text-slate-600 hover:text-red-700 p-1.5"
+                  aria-label="Sign out"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
+                  <LogOut className="w-4 h-4" />
                 </button>
               </div>
             ) : (
               <button
                 onClick={() => setActiveTab('auth')}
-                className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2 rounded-lg transition"
+                className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3 sm:px-4 py-2 rounded-lg transition whitespace-nowrap"
               >
                 Join / Sign In
               </button>
@@ -1451,10 +1457,10 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8">
         {profile && (profile.is_flagged || (profile.warning_count || 0) > 0) && (
           <div
-            className={`mb-6 rounded-xl p-4 border text-xs flex items-start gap-2.5 ${
+            className={`mb-5 rounded-xl p-4 border text-xs flex items-start gap-2.5 ${
               profile.is_flagged
                 ? 'bg-red-50 border-red-300 text-red-900'
                 : 'bg-amber-50 border-amber-300 text-amber-950'
@@ -1468,7 +1474,7 @@ export default function App() {
                   : `Account Warning Notice (${profile.warning_count} warning${profile.warning_count > 1 ? 's' : ''})`}
               </p>
               <p className="mt-0.5">
-                {profile.moderation_note || 'Please comply with LSHUB escrow and chat policies.'}
+                {profile.moderation_note || 'Please comply with Crowglo escrow and chat policies.'}
               </p>
             </div>
           </div>
@@ -1478,19 +1484,19 @@ export default function App() {
         {activeTab === 'marketplace' && (
           <>
             {showHomeLangFlag && (
-              <div className="mb-4 bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="mb-4 bg-white border border-stone-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                  <Flag className="w-3.5 h-3.5 text-emerald-800" />
+                  <Flag className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
                   <span>
                     Language Flag: <strong>{currentLangObj.flag} {currentLangObj.name}</strong>
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1.5 overflow-x-auto max-w-full pb-1 sm:pb-0">
                   {LANGUAGES.map((l) => (
                     <button
                       key={l.code}
                       onClick={() => setLang(l.code)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border whitespace-nowrap transition ${
                         lang === l.code
                           ? 'bg-emerald-900 text-white border-emerald-900'
                           : 'bg-stone-50 text-slate-700 border-stone-200 hover:bg-stone-100'
@@ -1503,21 +1509,24 @@ export default function App() {
               </div>
             )}
 
-            <section className="bg-slate-900 text-white rounded-2xl p-8 md:p-12 mb-8 border border-slate-800">
+            <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-8 md:p-12 mb-6 sm:mb-8 border border-slate-800">
               <div className="max-w-3xl">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-amber-400 mb-3">
-                  <ShieldCheck className="w-4 h-4" /> On-Platform Escrow • 10% Seller Commission • Verified Local Work
+                <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-amber-400 mb-2.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0" /> On-Platform Escrow • 10% Seller Commission • Verified Local Work
                 </div>
-                <h1 className="text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-4">
-                  {t(lang, 'heroTitle')}
+                <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-2">
+                  Crowglo
                 </h1>
-                <p className="text-slate-300 text-sm md:text-base mb-6 leading-relaxed">
+                <p className="text-amber-300 font-semibold text-sm sm:text-base md:text-lg mb-3">
+                  Hire verified African skills and specialist
+                </p>
+                <p className="text-slate-300 text-xs sm:text-sm md:text-base mb-5 leading-relaxed">
                   {t(lang, 'heroSubtitle')}
                 </p>
 
                 <div className="flex flex-col sm:flex-row gap-2 bg-white p-1.5 rounded-xl mb-3">
                   <div className="flex-1 flex items-center px-3 gap-2">
-                    <Search className="w-4 h-4 text-slate-400" />
+                    <Search className="w-4 h-4 text-slate-400 shrink-0" />
                     <input
                       type="text"
                       value={searchQuery}
@@ -1553,8 +1562,9 @@ export default function App() {
               </div>
             </section>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-6">
-              <div className="flex items-center gap-2 overflow-x-auto">
+            {/* Category Pills + Filter Toggles */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-6">
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0 -mx-3 px-3 sm:mx-0 sm:px-0">
                 {CATEGORIES.map((cat) => (
                   <button
                     key={cat}
@@ -1570,11 +1580,11 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 {session && !isSeller && (
                   <button
                     onClick={() => setOnlySavedSellers(!onlySavedSellers)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
                       onlySavedSellers
                         ? 'bg-emerald-900 text-white border-emerald-900'
                         : 'bg-white text-slate-700 border-stone-200'
@@ -1586,7 +1596,7 @@ export default function App() {
 
                 <button
                   onClick={() => setOnlyGoodRatings(!onlyGoodRatings)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold border transition ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
                     onlyGoodRatings
                       ? 'bg-amber-400 text-slate-950 border-amber-500'
                       : 'bg-white text-slate-700 border-stone-200'
@@ -1600,7 +1610,7 @@ export default function App() {
             {loadingServices ? (
               <div className="text-center py-20 text-sm text-slate-500">Loading verified specialists...</div>
             ) : filteredServices.length === 0 ? (
-              <div className="bg-white border border-stone-200 rounded-xl p-12 text-center">
+              <div className="bg-white border border-stone-200 rounded-xl p-10 text-center">
                 <p className="text-slate-700 font-medium mb-2">No services match your filter yet.</p>
                 <button
                   onClick={() => setActiveTab('auth')}
@@ -1610,7 +1620,7 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                 {filteredServices.map((srv) => {
                   const srvReviews = reviewsByService[srv.id] || [];
                   const displayRating = Number(srv.rating || 5.0).toFixed(1);
@@ -1637,7 +1647,7 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="p-5">
+                        <div className="p-4 sm:p-5">
                           <div className="flex items-center justify-between gap-2 mb-3">
                             <div className="flex items-center gap-3 min-w-0">
                               <img
@@ -1724,16 +1734,16 @@ export default function App() {
                           </p>
                           <div className="text-[11px] text-slate-400 space-y-0.5">
                             <p className="flex items-center gap-1">
-                              <Briefcase className="w-3 h-3" /> Completed jobs: {srv.completed_jobs ?? srv.profiles?.completed_jobs ?? 0} • Area: {srv.service_area || 'Citywide'}
+                              <Briefcase className="w-3 h-3 shrink-0" /> Completed jobs: {srv.completed_jobs ?? srv.profiles?.completed_jobs ?? 0} • Area: {srv.service_area || 'Citywide'}
                             </p>
                             <p className="flex items-center gap-1">
-                              <Clock className="w-3 h-3" /> Last delivery: {formatLastDelivery(srv.profiles?.last_delivery_at)}
+                              <Clock className="w-3 h-3 shrink-0" /> Last delivery: {formatLastDelivery(srv.profiles?.last_delivery_at)}
                             </p>
                           </div>
                         </div>
                       </div>
 
-                      <div className="px-5 py-4 border-t border-stone-100 flex items-center justify-between gap-2 bg-stone-50/50">
+                      <div className="px-4 sm:px-5 py-3.5 border-t border-stone-100 flex items-center justify-between gap-2 bg-stone-50/50">
                         <div>
                           <span className="text-[11px] text-slate-400 block">Starting rate</span>
                           <span className="text-sm font-bold text-slate-900">
@@ -1768,9 +1778,9 @@ export default function App() {
 
         {/* CHAT VIEW */}
         {activeTab === 'chat' && session && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[540px]">
-            <div className="border-r border-stone-200 bg-stone-50 p-4">
-              <div className="flex items-center justify-between gap-2 mb-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6 bg-white border border-stone-200 rounded-2xl overflow-hidden min-h-[520px]">
+            <div className="border-b md:border-b-0 md:border-r border-stone-200 bg-stone-50 p-3 sm:p-4">
+              <div className="flex items-center justify-between gap-2 mb-3 sm:mb-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-900">
                   <MessageSquareLock className="w-4 h-4" /> Conversations
                 </div>
@@ -1788,7 +1798,7 @@ export default function App() {
               {threads.length === 0 ? (
                 <p className="text-xs text-slate-500">No conversations yet.</p>
               ) : (
-                <div className="space-y-2">
+                <div className="flex md:flex-col gap-2 overflow-x-auto md:overflow-x-visible pb-1 md:pb-0">
                   {threads.map((tItem) => {
                     const peer = tItem.buyer_id === session.user.id ? tItem.seller : tItem.buyer;
                     const selected = activeThread?.id === tItem.id;
@@ -1796,7 +1806,7 @@ export default function App() {
                       <button
                         key={tItem.id}
                         onClick={() => setActiveThread(tItem)}
-                        className={`w-full text-left p-3 rounded-xl border transition ${
+                        className={`min-w-[220px] md:min-w-0 md:w-full text-left p-3 rounded-xl border transition shrink-0 ${
                           selected
                             ? 'bg-white border-emerald-800 shadow-sm'
                             : 'bg-white/60 border-stone-200 hover:bg-white'
@@ -1806,7 +1816,7 @@ export default function App() {
                           <img
                             src={peer?.avatar_url || 'https://placehold.co/40x40'}
                             alt={peer?.full_name}
-                            className="w-9 h-9 rounded-full object-cover border border-stone-200"
+                            className="w-9 h-9 rounded-full object-cover border border-stone-200 shrink-0"
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-slate-900 truncate">{peer?.full_name}</p>
@@ -1833,20 +1843,20 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-white">
-                    <div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold">
-                        <Lock className="w-3 h-3" /> Protected Thread • Buyer: {activeThread.buyer?.full_name}
+                  <div className="p-3 sm:p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 bg-white">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold truncate">
+                        <Lock className="w-3 h-3 shrink-0" /> Protected Thread • Buyer: {activeThread.buyer?.full_name}
                       </div>
-                      <h3 className="text-sm font-bold text-slate-900">{activeThread.services?.title}</h3>
+                      <h3 className="text-sm font-bold text-slate-900 truncate">{activeThread.services?.title}</h3>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={handleRotateEncryptionKey}
                         disabled={syncingKey}
-                        className="inline-flex items-center gap-1 border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 text-xs font-semibold px-2.5 py-2 rounded-lg"
+                        className="inline-flex items-center gap-1 border border-stone-300 bg-white hover:bg-stone-100 text-slate-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${syncingKey ? 'animate-spin' : ''}`} />
                         Sync Key
@@ -1863,7 +1873,7 @@ export default function App() {
                                 targetName: activeThread.seller?.full_name || 'Seller',
                               })
                             }
-                            className="border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold px-2.5 py-2 rounded-lg"
+                            className="border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold px-2.5 py-1.5 rounded-lg"
                           >
                             Report Seller
                           </button>
@@ -1879,7 +1889,7 @@ export default function App() {
                                 profiles: activeThread.seller,
                               });
                             }}
-                            className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                            className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3 py-1.5 rounded-lg"
                           >
                             Lock in Escrow
                           </button>
@@ -1894,7 +1904,7 @@ export default function App() {
                               targetName: MODERATOR_EMAIL,
                             })
                           }
-                          className="border border-amber-300 bg-amber-50 text-amber-950 text-xs font-semibold px-2.5 py-2 rounded-lg"
+                          className="border border-amber-300 bg-amber-50 text-amber-950 text-xs font-semibold px-2.5 py-1.5 rounded-lg"
                         >
                           Contact Moderator
                         </button>
@@ -1902,7 +1912,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex-1 p-4 overflow-y-auto space-y-3 max-h-[340px] bg-stone-50/40">
+                  <div className="flex-1 p-3 sm:p-4 overflow-y-auto space-y-3 max-h-[340px] bg-stone-50/40">
                     {decryptedMessages.map((m) => {
                       const mine = m.sender_id === session.user.id;
                       const senderName =
@@ -1913,7 +1923,7 @@ export default function App() {
                       return (
                         <div
                           key={m.id}
-                          className={`flex flex-col max-w-[80%] ${
+                          className={`flex flex-col max-w-[88%] sm:max-w-[78%] ${
                             mine ? 'ml-auto items-end' : 'mr-auto items-start'
                           }`}
                         >
@@ -1921,7 +1931,7 @@ export default function App() {
                             {senderName}
                           </span>
                           <div
-                            className={`rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
+                            className={`rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words ${
                               mine
                                 ? 'bg-emerald-900 text-white'
                                 : 'bg-white border border-stone-200 text-slate-800'
@@ -1971,7 +1981,7 @@ export default function App() {
                         <span>{policyViolation.reason}</span>
                       </div>
                       <p className="text-[11px] text-red-100">
-                        Sharing WhatsApp numbers, social media handles, or paying outside LSHUB Escrow is strictly forbidden. Message sending is blocked.
+                        Sharing WhatsApp numbers, social media handles, or paying outside Crowglo Escrow is strictly forbidden. Message sending is blocked.
                       </p>
                       <div className="flex items-center justify-between gap-2 pt-1">
                         {refusalNotified ? (
@@ -1993,7 +2003,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <form onSubmit={handleSendEncryptedMessage} className="p-3 border-t border-stone-200 bg-white">
+                  <form onSubmit={handleSendEncryptedMessage} className="p-2.5 sm:p-3 border-t border-stone-200 bg-white">
                     {showOfferBox && (
                       <div className="mb-2 flex items-center gap-2 bg-amber-50 border border-amber-200 p-2 rounded-lg">
                         <Handshake className="w-4 h-4 text-amber-800 shrink-0" />
@@ -2007,11 +2017,11 @@ export default function App() {
                         />
                       </div>
                     )}
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
                       <button
                         type="button"
                         onClick={() => setShowOfferBox(!showOfferBox)}
-                        className="px-2.5 py-2 rounded-lg border border-stone-300 text-xs font-semibold text-slate-700 hover:bg-stone-100"
+                        className="px-2 py-2 rounded-lg border border-stone-300 text-xs font-semibold text-slate-700 hover:bg-stone-100 shrink-0"
                       >
                         ₦ Offer
                       </button>
@@ -2019,8 +2029,8 @@ export default function App() {
                         type="text"
                         value={chatInput}
                         onChange={(e) => handleChatInputChange(e.target.value)}
-                        placeholder="Write a message (no WhatsApp, social handles, or off-platform pay)..."
-                        className={`flex-1 rounded-lg px-3 py-2 text-xs focus:outline-none border-2 ${
+                        placeholder="Write a message..."
+                        className={`flex-1 min-w-0 rounded-lg px-3 py-2 text-xs focus:outline-none border-2 ${
                           policyViolation
                             ? 'border-red-600 bg-red-50 text-red-900 font-medium'
                             : 'border-stone-300 text-slate-900'
@@ -2029,7 +2039,7 @@ export default function App() {
                       <button
                         type="submit"
                         disabled={sendingMsg || Boolean(policyViolation)}
-                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1 ${
+                        className={`px-3 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1 shrink-0 ${
                           policyViolation
                             ? 'bg-red-600 text-white opacity-60 cursor-not-allowed'
                             : 'bg-emerald-900 hover:bg-emerald-800 text-white'
@@ -2047,18 +2057,18 @@ export default function App() {
 
         {/* SELLER STUDIO */}
         {activeTab === 'seller-studio' && profile && (
-          <div className="max-w-2xl mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
-            <div className="flex items-center justify-between gap-4 pb-6 mb-6 border-b border-stone-100">
+          <div className="max-w-2xl mx-auto bg-white border border-stone-200 rounded-2xl p-4 sm:p-8">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 mb-6 border-b border-stone-100">
               <div className="flex items-center gap-4">
                 <img
                   src={profile.avatar_url}
                   alt={profile.full_name}
-                  className="w-14 h-14 rounded-full object-cover border border-stone-300"
+                  className="w-14 h-14 rounded-full object-cover border border-stone-300 shrink-0"
                 />
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
                   <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
-                    <FileCheck2 className="w-3.5 h-3.5" /> Verified Seller • {profile.city} • {profile.completed_jobs || 0} Completed Jobs
+                    <FileCheck2 className="w-3.5 h-3.5 shrink-0" /> Verified Seller • {profile.city} • {profile.completed_jobs || 0} Completed Jobs
                   </p>
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     10% Platform Commission on Seller Orders • Last delivery: {formatLastDelivery(profile.last_delivery_at)}
@@ -2074,7 +2084,7 @@ export default function App() {
                     targetName: MODERATOR_EMAIL,
                   })
                 }
-                className="bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg"
+                className="bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg self-start sm:self-auto"
               >
                 Reach Moderator
               </button>
@@ -2266,10 +2276,10 @@ export default function App() {
                   return (
                     <div
                       key={ord.id}
-                      className="bg-white border border-stone-200 rounded-xl p-5 space-y-4"
+                      className="bg-white border border-stone-200 rounded-xl p-4 sm:p-5 space-y-4"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div>
+                        <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2 mb-1">
                             <span
                               className={`text-xs font-bold uppercase px-2 py-0.5 rounded ${
@@ -2302,7 +2312,7 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="flex flex-col sm:items-end gap-2">
+                        <div className="flex flex-col sm:items-end gap-2 shrink-0">
                           <span className="text-lg font-bold text-slate-900">
                             {formatCurrency(gross, currency)}
                           </span>
@@ -2393,7 +2403,7 @@ export default function App() {
                 <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>.Review bad ratings(&lt; 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (&lt; 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
               </p>
             </div>
 
@@ -2461,10 +2471,10 @@ export default function App() {
                   return (
                     <div
                       key={ord.id}
-                      className="bg-white border border-stone-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      className="bg-white border border-stone-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                     >
                       <div>
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
                           <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-800">
                             {ord.status.replace(/_/g, ' ')}
                           </span>
@@ -2501,7 +2511,7 @@ export default function App() {
 
         {/* SETTINGS VIEW */}
         {activeTab === 'settings' && session && (
-          <div className="max-w-lg mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
+          <div className="max-w-lg mx-auto bg-white border border-stone-200 rounded-2xl p-5 sm:p-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">{t(lang, 'settings')}</h2>
             <p className="text-xs text-slate-500 mb-6">
               Choose from 9 languages and control whether the language flag strip appears on the homepage.
@@ -2553,7 +2563,7 @@ export default function App() {
 
         {/* AUTH & PORTRAIT VERIFICATION */}
         {activeTab === 'auth' && (
-          <div className="max-w-md mx-auto bg-white border border-stone-200 rounded-2xl p-6 sm:p-8">
+          <div className="max-w-md mx-auto bg-white border border-stone-200 rounded-2xl p-5 sm:p-8">
             <div className="flex gap-2 mb-6 bg-stone-100 p-1 rounded-lg">
               <button
                 type="button"
@@ -2701,7 +2711,7 @@ export default function App() {
                   ? 'Verifying & Saving...'
                   : authMode === 'signup'
                   ? 'Complete Registration'
-                  : 'Sign In to LSHUB'}
+                  : 'Sign In to Crowglo'}
               </button>
             </form>
           </div>
@@ -2711,19 +2721,19 @@ export default function App() {
       {/* SELLER PROFILE MODAL */}
       {inspectedSeller && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 border border-stone-200 space-y-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 border border-stone-200 space-y-4 max-h-[90dvh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
                 <img
                   src={inspectedSeller.seller?.avatar_url}
                   alt={inspectedSeller.seller?.full_name}
-                  className="w-14 h-14 rounded-full object-cover border border-stone-200"
+                  className="w-14 h-14 rounded-full object-cover border border-stone-200 shrink-0"
                 />
                 <div>
                   <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
                     {inspectedSeller.seller?.full_name}
                     {inspectedSeller.seller?.is_identity_verified && (
-                      <UserCheck className="w-4 h-4 text-emerald-700" />
+                      <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                     )}
                   </h3>
                   <p className="text-xs text-slate-500">
@@ -2831,7 +2841,7 @@ export default function App() {
       {/* BUYER REPORT SELLER / SELLER ISSUE / ESCROW DISPUTE MODAL */}
       {reportTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <h3 className="text-base font-bold text-slate-900 mb-1">
               {reportTarget.mode === 'ESCROW_DISPUTE'
                 ? `Dispute Escrow: ${reportTarget.orderTitle}`
@@ -2887,7 +2897,7 @@ export default function App() {
       {/* ESCROW CHECKOUT MODAL */}
       {hireModalService && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <div className="flex items-center gap-2 text-emerald-900 text-xs font-bold uppercase tracking-wider mb-2">
               <Lock className="w-3.5 h-3.5" /> Protected On-Platform Escrow
             </div>
@@ -2956,7 +2966,7 @@ export default function App() {
       {/* PROOF OF WORK UPLOAD MODAL */}
       {proofOrderId && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <h3 className="text-base font-bold text-slate-900 mb-1">Submit Proof of Work</h3>
             <p className="text-xs text-slate-500 mb-4">
               Upload visual proof of completed work and notes. This records your time of delivery.
@@ -3006,7 +3016,7 @@ export default function App() {
       {/* BUYER REVIEW & RATING MODAL */}
       {reviewOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 border border-stone-200">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <h3 className="text-base font-bold text-slate-900 mb-1">Leave Rating & Review (Once Per Order)</h3>
             <p className="text-xs text-slate-500 mb-4">
               Good ratings start at <strong>3.9</strong> (up to <strong>5.0</strong>). Ratings below <strong>3.9</strong> count as a bad rating and notify the moderator.
@@ -3062,21 +3072,78 @@ export default function App() {
       )}
 
       {/* Footer */}
-      <footer className="bg-white border-t border-stone-200 mt-12">
+      <footer className="bg-white border-t border-stone-200 mt-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="text-xl font-extrabold tracking-tight text-slate-800">
-              LSHUB<span className="text-emerald-600">.</span>
+              Crowglo<span className="text-emerald-600">.</span>
             </span>
             <span className="text-xs text-slate-500">
-              © Lekkxy Service Hub Ltd. 2026
+              Hire verified African skills and specialist • © Crowglo 2026
             </span>
           </div>
-          <p className="text-xs text-slate-400">
-            10% Seller Escrow Fee • 19 Currencies • 9 Languages • Escrow Marketplace
+          <p className="text-xs text-slate-400 text-center sm:text-right">
+            10% Seller Escrow Fee • 19 Currencies • 9 Languages • PWA Ready
           </p>
         </div>
       </footer>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-stone-200"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
+        <div className="grid grid-cols-4 h-14 text-[11px] font-semibold">
+          <button
+            type="button"
+            onClick={() => setActiveTab('marketplace')}
+            className={`flex flex-col items-center justify-center gap-0.5 ${
+              activeTab === 'marketplace' ? 'text-emerald-900' : 'text-slate-500'
+            }`}
+          >
+            <Store className="w-4 h-4" />
+            <span>Explore</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab(session ? 'chat' : 'auth')}
+            className={`flex flex-col items-center justify-center gap-0.5 ${
+              activeTab === 'chat' ? 'text-emerald-900' : 'text-slate-500'
+            }`}
+          >
+            <MessageSquareLock className="w-4 h-4" />
+            <span>Chat</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab(session ? 'escrow' : 'auth')}
+            className={`flex flex-col items-center justify-center gap-0.5 ${
+              activeTab === 'escrow' ? 'text-emerald-900' : 'text-slate-500'
+            }`}
+          >
+            <BriefcaseBusiness className="w-4 h-4" />
+            <span>Escrow</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!session) return setActiveTab('auth');
+              setActiveTab(isSeller ? 'seller-studio' : 'settings');
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 ${
+              activeTab === 'seller-studio' || activeTab === 'settings'
+                ? 'text-emerald-900'
+                : 'text-slate-500'
+            }`}
+          >
+            {isSeller ? <Plus className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
+            <span>{isSeller ? 'Studio' : 'Settings'}</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 }

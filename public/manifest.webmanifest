@@ -1,25 +1,22 @@
 {
   "name": "Crowglo",
   "short_name": "Crowglo",
-  "description": "Hire verified African skills and specialist.",
+  "description": "Hire verified African skills and specialists",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "background_color": "#fafaf9",
+  "background_color": "#064e3b",
   "theme_color": "#064e3b",
   "icons": [
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "type": "image/png"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "type": "image/png"
     }
   ]
 }

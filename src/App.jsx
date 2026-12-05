@@ -38,7 +38,9 @@ import {
   Wallet,
   Calendar,
   LayoutDashboard,
-  Smartphone
+  Smartphone,
+  Menu,
+  ChevronRight
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -114,6 +116,8 @@ export default function App() {
   const {
     canPromptNative,
     isInstalled,
+    swReady,
+    installStatusMsg,
     showInstallGuide,
     setShowInstallGuide,
     triggerInstall,
@@ -127,10 +131,15 @@ export default function App() {
   const [showHomeLangFlag, setShowHomeLangFlag] = useState(true);
 
   const [activeTab, setActiveTab] = useState('marketplace');
+  const [navDrawerOpen, setNavDrawerOpen] = useState(false);
 
   const isModerator = session?.user?.email?.toLowerCase() === MODERATOR_EMAIL;
   const isSeller = profile?.role === 'seller';
   const canSearchSellers = !isSeller || isModerator;
+  const myProjectLabel =
+    t(lang, 'myEscrow') && t(lang, 'myEscrow') !== 'myEscrow'
+      ? t(lang, 'myEscrow')
+      : 'My Project';
 
   // Marketplace & Buyer Seller-Search + Saved Sellers state
   const [services, setServices] = useState([]);
@@ -165,7 +174,7 @@ export default function App() {
   const [notifications, setNotifications] = useState([]);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
 
-  // Escrow state
+  // My Project / Escrow state
   const [myOrders, setMyOrders] = useState([]);
   const [moderatorOrders, setModeratorOrders] = useState([]);
   const [moderationFlags, setModerationFlags] = useState([]);
@@ -271,6 +280,11 @@ export default function App() {
     fetchReviews();
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  function navigateTo(tabName) {
+    setActiveTab(tabName);
+    setNavDrawerOpen(false);
+  }
 
   async function openUserProfile(userObj, serviceObj = null) {
     if (!userObj?.id) return;
@@ -428,7 +442,7 @@ export default function App() {
 
   async function handleToggleSaveSeller(sellerId) {
     if (!session?.user?.id) {
-      setActiveTab('auth');
+      navigateTo('auth');
       return;
     }
     const exists = savedSellerIds.has(sellerId);
@@ -509,7 +523,7 @@ export default function App() {
           : reportType === 'BUYER_REPORT_SELLER'
           ? 'Buyer Reported Seller'
           : reportType === 'ESCROW_DISPUTE'
-          ? 'Escrow Dispute Opened'
+          ? 'Project / Escrow Dispute Opened'
           : 'Policy Violation Refusal Alert',
         `${reason}: "${(preview || '').slice(0, 120)}"`
       );
@@ -554,7 +568,7 @@ export default function App() {
       if (peerId) {
         await pushNotification(
           peerId,
-          'Escrow Dispute Opened',
+          'Project Dispute Opened',
           `A dispute was opened on "${reportTarget.orderTitle}". Release is paused pending moderator review.`
         );
       }
@@ -566,7 +580,7 @@ export default function App() {
       reportedUserId: isSellerIssue ? null : reportTarget.targetUserId,
       threadId: activeThread?.id || null,
       reason: isEscrowDispute
-        ? `Escrow Dispute (${reportTarget.orderTitle}): ${reportReason}`
+        ? `Project Dispute (${reportTarget.orderTitle}): ${reportReason}`
         : isSellerIssue
         ? `Seller Issue: ${reportReason}`
         : `Buyer Report against ${reportTarget.targetName}: ${reportReason}`,
@@ -788,7 +802,7 @@ export default function App() {
 
   async function openNegotiationChat(service) {
     if (!session?.user?.id) {
-      setActiveTab('auth');
+      navigateTo('auth');
       return;
     }
     if (service.seller_id === session.user.id) {
@@ -811,7 +825,7 @@ export default function App() {
 
     if (existing) {
       setActiveThread(existing);
-      setActiveTab('chat');
+      navigateTo('chat');
       return;
     }
 
@@ -840,7 +854,7 @@ export default function App() {
       );
       await fetchChatThreads(session.user.id);
       setActiveThread(created);
-      setActiveTab('chat');
+      navigateTo('chat');
     }
   }
 
@@ -1037,7 +1051,7 @@ export default function App() {
 
         setShowHomeLangFlag(false);
         await initializeUserSession(userId);
-        setActiveTab(role === 'seller' ? 'dashboard' : 'marketplace');
+        navigateTo(role === 'seller' ? 'dashboard' : 'marketplace');
       } else {
         const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
         if (signInError) throw signInError;
@@ -1101,7 +1115,7 @@ export default function App() {
   async function handleCreateEscrowOrder(e) {
     e.preventDefault();
     if (!session?.user?.id) {
-      setActiveTab('auth');
+      navigateTo('auth');
       return;
     }
     setProcessingOrder(true);
@@ -1126,13 +1140,13 @@ export default function App() {
       const buyerDisplay = profile?.full_name || session.user.email || 'Buyer';
       await pushNotification(
         hireModalService.seller_id,
-        'New Escrow Order Funded (10% Platform Fee Applies)',
+        'New Project Funded (10% Platform Fee Applies)',
         `Buyer ${buyerDisplay} funded ${formatCurrency(gross, currency)} for "${hireModalService.title}". Your net payout after 10% platform fee is ${formatCurrency(net, currency)}.`
       );
       setHireModalService(null);
       setHireCustomPriceNgn(null);
       setProjectBrief('');
-      setActiveTab('escrow');
+      navigateTo('escrow');
       fetchMyEscrowOrders(session.user.id);
     }
   }
@@ -1177,7 +1191,7 @@ export default function App() {
         await pushNotification(
           updatedOrder.buyer_id,
           'Proof of Work Submitted',
-          `Seller uploaded proof of work for "${updatedOrder.services?.title || 'your order'}".`
+          `Seller uploaded proof of work for "${updatedOrder.services?.title || 'your project'}".`
         );
       }
 
@@ -1214,7 +1228,7 @@ export default function App() {
     if (nextStatus === 'RELEASED' && orderObj) {
       await pushNotification(
         orderObj.seller_id,
-        'Escrow Released (90% Net Payout)',
+        'Project Payment Released (90% Net Payout)',
         `Net payout of ${formatCurrency(net, currency)} (after 10% platform fee) has been released${
           fromModerator ? ' by Moderator' : ''
         }.`
@@ -1237,7 +1251,7 @@ export default function App() {
     if (!session?.user?.id || !reviewOrder) return;
 
     if (reviewedOrderIds.has(reviewOrder.id)) {
-      alert('You have already submitted a rating and review for this order.');
+      alert('You have already submitted a rating and review for this project.');
       setReviewOrder(null);
       return;
     }
@@ -1258,7 +1272,7 @@ export default function App() {
     setSubmittingReview(false);
     if (error) {
       if (error.code === '23505') {
-        alert('Only one rating and review is allowed per order.');
+        alert('Only one rating and review is allowed per project.');
       } else {
         alert(`Review error: ${error.message}`);
       }
@@ -1268,7 +1282,7 @@ export default function App() {
     const reviewerName = profile?.full_name || session.user.email || 'A buyer';
     await pushNotification(
       reviewOrder.seller_id,
-      isBad ? 'Bad Rating (&lt; 3.9) Received' : 'New Buyer Rating Received',
+      isBad ? 'Bad Rating (< 3.9) Received' : 'New Buyer Rating Received',
       `${reviewerName} left a ${clampedRating.toFixed(1)}★ rating on "${reviewOrder.services?.title}".`
     );
 
@@ -1308,7 +1322,6 @@ export default function App() {
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
-  // Seller earnings summary from seller's orders
   const sellerOrders = myOrders.filter((o) => o.seller_id === session?.user?.id);
   const sellerReleasedNetNgn = sellerOrders
     .filter((o) => o.status === 'RELEASED')
@@ -1358,118 +1371,108 @@ export default function App() {
   const currentLangObj = LANGUAGES.find((l) => l.code === lang) || LANGUAGES[0];
   const hireBreakdown = calcFeeAndPayout(hireCustomPriceNgn ?? hireModalService?.price_ngn ?? 0);
 
+  const navItems = [
+    ...(isSeller
+      ? [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }]
+      : [{ id: 'marketplace', label: t(lang, 'browseTalent'), icon: Store }]),
+    ...(session
+      ? [
+          { id: 'chat', label: `Chat (${threads.length})`, icon: MessageSquareLock },
+          { id: 'escrow', label: `${myProjectLabel} (${myOrders.length})`, icon: BriefcaseBusiness },
+        ]
+      : []),
+    ...(isSeller
+      ? [{ id: 'seller-studio', label: t(lang, 'sellerStudio'), icon: Plus }]
+      : []),
+    ...(session
+      ? [{ id: 'settings', label: t(lang, 'settings'), icon: Globe }]
+      : []),
+    ...(isModerator
+      ? [
+          {
+            id: 'moderator',
+            label: `Moderator (${moderationFlags.filter((f) => f.status === 'OPEN').length})`,
+            icon: ShieldAlert,
+          },
+        ]
+      : []),
+  ];
+
   return (
     <div className="min-h-dvh bg-stone-50 text-slate-900 font-sans flex flex-col overflow-x-hidden pb-20 md:pb-0">
       {/* Top Navigation */}
       <header
-        className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-stone-200"
+        className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-stone-200 shadow-2xs"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
-          <div
-            onClick={() => setActiveTab(isSeller ? 'dashboard' : 'marketplace')}
-            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0"
-          >
-            <div className="w-9 h-9 rounded-lg bg-emerald-900 text-amber-400 flex items-center justify-center font-bold tracking-tight text-sm shrink-0">
-              CG
-            </div>
-            <div className="min-w-0">
-              <span className="font-bold text-base sm:text-lg tracking-tight text-slate-900 block leading-none truncate">
-                Crowglo
-              </span>
-              <span className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-emerald-800 truncate block">
-                Hire verified African skills and specialist
-              </span>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setNavDrawerOpen(true)}
+              className="md:hidden p-2 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-slate-800 shrink-0"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+
+            <div
+              onClick={() => navigateTo(isSeller ? 'dashboard' : 'marketplace')}
+              className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0"
+            >
+              <div className="w-9 h-9 rounded-lg bg-emerald-900 text-amber-400 flex items-center justify-center font-bold tracking-tight text-sm shrink-0">
+                CG
+              </div>
+              <div className="min-w-0">
+                <span className="font-bold text-base sm:text-lg tracking-tight text-slate-900 block leading-none truncate">
+                  Crowglo
+                </span>
+                <span className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-emerald-800 truncate block">
+                  Hire verified African skills and specialists
+                </span>
+              </div>
             </div>
           </div>
 
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
-            {isSeller ? (
-              <button
-                onClick={() => setActiveTab('dashboard')}
-                className={`inline-flex items-center gap-1.5 ${
-                  activeTab === 'dashboard' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'
-                }`}
-              >
-                <LayoutDashboard className="w-3.5 h-3.5" /> Dashboard
-              </button>
-            ) : (
-              <button
-                onClick={() => setActiveTab('marketplace')}
-                className={activeTab === 'marketplace' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
-              >
-                {t(lang, 'browseTalent')}
-              </button>
-            )}
-
-            {session && (
-              <>
+          <nav className="hidden md:flex items-center gap-1.5 text-sm font-medium text-slate-600">
+            {navItems.map((item) => {
+              const IconComp = item.icon;
+              const isActive = activeTab === item.id;
+              return (
                 <button
-                  onClick={() => setActiveTab('chat')}
-                  className={`inline-flex items-center gap-1.5 ${
-                    activeTab === 'chat' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateTo(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition ${
+                    isActive
+                      ? 'bg-emerald-900 text-white'
+                      : 'text-slate-600 hover:bg-stone-100 hover:text-slate-900'
                   }`}
                 >
-                  <MessageSquareLock className="w-3.5 h-3.5" /> Chat ({threads.length})
+                  <IconComp className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
                 </button>
-                <button
-                  onClick={() => setActiveTab('escrow')}
-                  className={activeTab === 'escrow' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
-                >
-                  {t(lang, 'myEscrow')} ({myOrders.length})
-                </button>
-              </>
-            )}
+              );
+            })}
 
-            {isSeller && (
-              <>
-                <button
-                  onClick={() => setActiveTab('seller-studio')}
-                  className={activeTab === 'seller-studio' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
-                >
-                  {t(lang, 'sellerStudio')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setReportTarget({
-                      mode: 'SELLER_ISSUE_TO_MOD',
-                      targetUserId: session.user.id,
-                      targetName: MODERATOR_EMAIL,
-                    })
-                  }
-                  className="inline-flex items-center gap-1 text-amber-900 hover:text-amber-700 font-semibold text-xs"
-                >
-                  <MessageSquareWarning className="w-3.5 h-3.5" /> Contact Moderator
-                </button>
-              </>
-            )}
-
-            {session && (
+            {isSeller && session && (
               <button
-                onClick={() => setActiveTab('settings')}
-                className={activeTab === 'settings' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
+                type="button"
+                onClick={() =>
+                  setReportTarget({
+                    mode: 'SELLER_ISSUE_TO_MOD',
+                    targetUserId: session.user.id,
+                    targetName: MODERATOR_EMAIL,
+                  })
+                }
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-amber-50 text-amber-950 hover:bg-amber-100 font-semibold text-xs border border-amber-200 ml-1"
               >
-                {t(lang, 'settings')}
-              </button>
-            )}
-
-            {isModerator && (
-              <button
-                onClick={() => setActiveTab('moderator')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold ${
-                  activeTab === 'moderator'
-                    ? 'bg-amber-900 text-white'
-                    : 'bg-amber-100 text-amber-950 hover:bg-amber-200'
-                }`}
-              >
-                <ShieldAlert className="w-3.5 h-3.5" /> Moderator ({moderationFlags.filter((f) => f.status === 'OPEN').length})
+                <MessageSquareWarning className="w-3.5 h-3.5" /> Contact Moderator
               </button>
             )}
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 relative shrink-0">
-            {/* Always-available Download / Install PWA Button */}
             {!isInstalled && (
               <button
                 type="button"
@@ -1477,7 +1480,7 @@ export default function App() {
                 className="inline-flex items-center gap-1 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-lg transition whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>{canPromptNative ? 'Download App' : 'Get App'}</span>
+                <span>Get App</span>
               </button>
             )}
 
@@ -1566,7 +1569,7 @@ export default function App() {
               </div>
             ) : (
               <button
-                onClick={() => setActiveTab('auth')}
+                onClick={() => navigateTo('auth')}
                 className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3 sm:px-4 py-2 rounded-lg transition whitespace-nowrap"
               >
                 Join / Sign In
@@ -1575,6 +1578,94 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Slide-Over Navigation Drawer */}
+      {navDrawerOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex">
+          <aside className="w-72 max-w-[85vw] bg-white h-full p-5 flex flex-col justify-between shadow-2xl border-r border-stone-200">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-stone-100">
+                <div>
+                  <span className="font-bold text-base text-slate-900 block">Navigation</span>
+                  <span className="text-[11px] text-emerald-800 font-medium">
+                    Crowglo • African specialists
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNavDrawerOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-stone-100"
+                  aria-label="Close navigation menu"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                {navItems.map((item) => {
+                  const IconComp = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTo(item.id)}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold transition ${
+                        isActive
+                          ? 'bg-emerald-900 text-white'
+                          : 'text-slate-700 hover:bg-stone-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <IconComp className="w-4 h-4" />
+                        {item.label}
+                      </span>
+                      <ChevronRight className="w-4 h-4 opacity-60" />
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!isInstalled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNavDrawerOpen(false);
+                    triggerInstall();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-3.5 py-2.5 rounded-xl"
+                >
+                  <Download className="w-4 h-4" /> Get App
+                </button>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-stone-100 text-[11px] text-slate-500">
+              {session ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNavDrawerOpen(false);
+                    openUserProfile(profile);
+                  }}
+                  className="font-semibold text-slate-800 hover:underline block truncate"
+                >
+                  Signed in as {profile?.full_name || session.user.email}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('auth')}
+                  className="font-semibold text-emerald-900 hover:underline"
+                >
+                  Sign in or create an account
+                </button>
+              )}
+            </div>
+          </aside>
+          <div className="flex-1" onClick={() => setNavDrawerOpen(false)} />
+        </div>
+      )}
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8">
         {profile && (profile.is_flagged || (profile.warning_count || 0) > 0) && (
@@ -1593,13 +1684,13 @@ export default function App() {
                   : `Account Warning Notice (${profile.warning_count} warning${profile.warning_count > 1 ? 's' : ''})`}
               </p>
               <p className="mt-0.5">
-                {profile.moderation_note || 'Please comply with Crowglo escrow and chat policies.'}
+                {profile.moderation_note || 'Please comply with Crowglo project and chat policies.'}
               </p>
             </div>
           </div>
         )}
 
-        {/* SELLER DASHBOARD (For Sellers instead of Explore) */}
+        {/* SELLER DASHBOARD */}
         {activeTab === 'dashboard' && isSeller && profile && (
           <div className="space-y-6">
             <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-8 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1635,17 +1726,17 @@ export default function App() {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('seller-studio')}
+                  onClick={() => navigateTo('seller-studio')}
                   className="bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-4 py-2.5 rounded-lg inline-flex items-center gap-1.5"
                 >
                   <Plus className="w-4 h-4" /> Publish Service
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('escrow')}
+                  onClick={() => navigateTo('escrow')}
                   className="bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-semibold px-4 py-2.5 rounded-lg"
                 >
-                  Manage Orders ({sellerOrders.length})
+                  {myProjectLabel} ({sellerOrders.length})
                 </button>
               </div>
             </section>
@@ -1665,7 +1756,7 @@ export default function App() {
 
               <div className="bg-white border border-stone-200 rounded-xl p-4">
                 <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-                  <span>In Escrow (Pending Release)</span>
+                  <span>In {myProjectLabel} (Pending Release)</span>
                   <Lock className="w-4 h-4 text-amber-700" />
                 </div>
                 <p className="text-xl font-bold text-slate-900">
@@ -1783,13 +1874,13 @@ export default function App() {
             <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-8 md:p-12 mb-6 sm:mb-8 border border-slate-800">
               <div className="max-w-3xl">
                 <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-amber-400 mb-2.5">
-                  <ShieldCheck className="w-4 h-4 shrink-0" /> On-Platform Escrow • 10% Seller Commission • Verified Local Work
+                  <ShieldCheck className="w-4 h-4 shrink-0" /> {myProjectLabel} Protection • 10% Seller Commission • Verified Local Work
                 </div>
                 <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight leading-tight mb-2">
                   Crowglo
                 </h1>
                 <p className="text-amber-300 font-semibold text-sm sm:text-base md:text-lg mb-3">
-                  Hire verified African skills and specialist
+                  Hire verified African skills and specialists
                 </p>
                 <p className="text-slate-300 text-xs sm:text-sm md:text-base mb-5 leading-relaxed">
                   {t(lang, 'heroSubtitle')}
@@ -1825,7 +1916,7 @@ export default function App() {
                       type="text"
                       value={sellerNameOrLinkQuery}
                       onChange={(e) => setSellerNameOrLinkQuery(e.target.value)}
-                      placeholder="Buyer search: find seller by full name or paste seller profile link..."
+                      placeholder="Buyer search: find specialist by full name or paste profile link..."
                       className="w-full bg-transparent text-xs text-white placeholder-slate-400 focus:outline-none"
                     />
                   </div>
@@ -1884,7 +1975,7 @@ export default function App() {
               <div className="bg-white border border-stone-200 rounded-xl p-10 text-center">
                 <p className="text-slate-700 font-medium mb-2">No services match your filter yet.</p>
                 <button
-                  onClick={() => setActiveTab('auth')}
+                  onClick={() => navigateTo('auth')}
                   className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg mt-2"
                 >
                   Register as a Verified Seller
@@ -2173,7 +2264,7 @@ export default function App() {
                             }}
                             className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-3 py-1.5 rounded-lg"
                           >
-                            Lock in Escrow
+                            Start {myProjectLabel}
                           </button>
                         </>
                       ) : (
@@ -2271,7 +2362,7 @@ export default function App() {
                         <span>{policyViolation.reason}</span>
                       </div>
                       <p className="text-[11px] text-red-100">
-                        Sharing WhatsApp numbers, social media handles, or paying outside Crowglo Escrow is strictly forbidden. Message sending is blocked.
+                        Sharing WhatsApp numbers, social media handles, or paying outside Crowglo {myProjectLabel} is strictly forbidden. Message sending is blocked.
                       </p>
                       <div className="flex items-center justify-between gap-2 pt-1">
                         {refusalNotified ? (
@@ -2531,14 +2622,14 @@ export default function App() {
           </div>
         )}
 
-        {/* USER-SCOPED ESCROW VAULT */}
+        {/* MY PROJECT VIEW */}
         {activeTab === 'escrow' && session && (
           <div className="max-w-4xl mx-auto">
             <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-xl font-bold text-slate-900">{t(lang, 'myEscrow')}</h2>
+                <h2 className="text-xl font-bold text-slate-900">{myProjectLabel}</h2>
                 <p className="text-xs text-slate-500">
-                  Only escrow contracts attached to your account are shown here • 10% platform commission deducted from seller order total.
+                  Only projects attached to your account are shown here • 10% platform commission deducted from seller order total.
                 </p>
               </div>
               {isSeller && (
@@ -2553,14 +2644,14 @@ export default function App() {
                   }
                   className="bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-semibold px-3 py-2 rounded-lg"
                 >
-                  Escalate Order Issue to Moderator
+                  Escalate Project Issue to Moderator
                 </button>
               )}
             </div>
 
             {myOrders.length === 0 ? (
               <div className="bg-white border border-stone-200 rounded-xl p-10 text-center text-sm text-slate-500">
-                No escrow contracts yet.
+                No projects in {myProjectLabel} yet.
               </div>
             ) : (
               <div className="space-y-4">
@@ -2606,7 +2697,7 @@ export default function App() {
                           <h3 className="text-base font-bold text-slate-900">{ord.services?.title}</h3>
                           <p className="text-xs text-slate-600 mt-1">{ord.requirements}</p>
                           <p className="text-[11px] text-slate-500 mt-1.5">
-                            Order Total: <strong>{formatCurrency(gross, currency)}</strong> • 10% Platform Fee:{' '}
+                            Project Total: <strong>{formatCurrency(gross, currency)}</strong> • 10% Platform Fee:{' '}
                             <strong>{formatCurrency(fee, currency)}</strong> • Seller Net (90%):{' '}
                             <strong className="text-emerald-900">{formatCurrency(net, currency)}</strong>
                           </p>
@@ -2647,7 +2738,7 @@ export default function App() {
                                 setReportTarget({
                                   mode: 'ESCROW_DISPUTE',
                                   orderId: ord.id,
-                                  orderTitle: ord.services?.title || 'Escrow Order',
+                                  orderTitle: ord.services?.title || 'Project',
                                   buyerId: ord.buyer_id,
                                   sellerId: ord.seller_id,
                                   targetUserId: isBuyer ? ord.seller_id : ord.buyer_id,
@@ -2656,7 +2747,7 @@ export default function App() {
                               }
                               className="border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold px-3 py-1.5 rounded-lg"
                             >
-                              Raise Escrow Dispute
+                              Raise Project Dispute
                             </button>
                           )}
 
@@ -2665,13 +2756,13 @@ export default function App() {
                               onClick={() => setReviewOrder(ord)}
                               className="inline-flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-3.5 py-2 rounded-lg"
                             >
-                              <Star className="w-3.5 h-3.5" /> Rate & Review (1x Per Order)
+                              <Star className="w-3.5 h-3.5" /> Rate & Review (1x Per Project)
                             </button>
                           )}
 
                           {isBuyer && ord.status === 'RELEASED' && alreadyReviewed && (
                             <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded">
-                              ✓ Reviewed for this order
+                              ✓ Reviewed for this project
                             </span>
                           )}
                         </div>
@@ -2708,7 +2799,7 @@ export default function App() {
                 <ShieldAlert className="w-5 h-5 text-amber-800" /> Moderator Desk
               </h2>
               <p className="text-xs text-amber-900">
-                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (&lt; 3.9), buyer reports, seller issue escalations, disputes, and release escrow (10% platform fee / 90% seller net).
+                Authorized Moderator: <strong>{MODERATOR_EMAIL}</strong>. Review bad ratings (&lt; 3.9), buyer reports, seller issue escalations, disputes, and release project funds (10% platform fee / 90% seller net).
               </p>
             </div>
 
@@ -2769,7 +2860,7 @@ export default function App() {
             </section>
 
             <section>
-              <h3 className="text-base font-bold text-slate-900 mb-3">Escrow Contracts</h3>
+              <h3 className="text-base font-bold text-slate-900 mb-3">{myProjectLabel} Contracts</h3>
               <div className="space-y-3">
                 {moderatorOrders.map((ord) => {
                   const { gross, fee, net } = calcFeeAndPayout(ord.amount_ngn);
@@ -2923,7 +3014,7 @@ export default function App() {
                             : 'border-stone-200 text-slate-600'
                         }`}
                       >
-                        Hire Talent (Buyer)
+                        Hire Specialists (Buyer)
                       </button>
                     </div>
                   </div>
@@ -3023,7 +3114,7 @@ export default function App() {
         )}
       </main>
 
-      {/* ANY-USER PROFILE MODAL (Ratings, Reviews, Last Delivery, Joined Since, Bio) */}
+      {/* ANY-USER PROFILE MODAL */}
       {inspectedUser && (() => {
         const u = inspectedUser.user;
         const userReviews = allReviews.filter((r) => r.seller_id === u.id);
@@ -3161,13 +3252,13 @@ export default function App() {
         );
       })()}
 
-      {/* PWA INSTALL GUIDE MODAL (Fallback when browser does not auto-show prompt) */}
+      {/* PWA INSTALL GUIDE & DIAGNOSTICS MODAL */}
       {showInstallGuide && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
-                <Smartphone className="w-4 h-4" /> Install Crowglo App
+                <Smartphone className="w-4 h-4" /> Get Crowglo App
               </div>
               <button
                 type="button"
@@ -3177,20 +3268,47 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {installStatusMsg && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 font-medium">
+                {installStatusMsg}
+              </div>
+            )}
+
             <p className="text-xs text-slate-600 leading-relaxed">
-              Your browser did not pop the automatic install banner. You can still install <strong>Crowglo</strong> on your phone or desktop in two steps:
+              {canPromptNative
+                ? 'Your browser supports instant installation. Tap Install Now or use your browser menu below.'
+                : 'Your browser held back the automatic install popup. Follow the steps below to install Crowglo:'}
             </p>
-            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 text-xs space-y-2 text-slate-700">
-              <p><strong>Android / Chrome / Edge:</strong> Tap the browser menu (<strong>⋮</strong>) → select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>
-              <p><strong>iPhone / iPad (Safari):</strong> Tap the <strong>Share</strong> icon → scroll down and tap <strong>Add to Home Screen</strong>.</p>
+
+            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3 text-[11px] text-slate-600 space-y-1">
+              <p>
+                <strong>Service Worker (/sw.js):</strong>{' '}
+                {swReady ? 'Active' : 'Not active yet — ensure /sw.js is deployed on HTTPS with 192x192 & 512x512 icons in /public/icons/'}
+              </p>
             </div>
-            <div className="flex justify-end">
+
+            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 text-xs space-y-2 text-slate-700">
+              <p><strong>Android / Chrome / Edge:</strong> Tap browser menu (<strong>⋮</strong>) → <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>
+              <p><strong>iPhone / iPad (Safari):</strong> Tap <strong>Share</strong> → <strong>Add to Home Screen</strong>.</p>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              {canPromptNative && (
+                <button
+                  type="button"
+                  onClick={triggerInstall}
+                  className="bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-4 py-2 rounded-lg"
+                >
+                  Install Now
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowInstallGuide(false)}
                 className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
               >
-                Got It
+                Done
               </button>
             </div>
           </div>
@@ -3203,7 +3321,7 @@ export default function App() {
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <h3 className="text-base font-bold text-slate-900 mb-1">
               {reportTarget.mode === 'ESCROW_DISPUTE'
-                ? `Dispute Escrow: ${reportTarget.orderTitle}`
+                ? `Dispute ${myProjectLabel}: ${reportTarget.orderTitle}`
                 : reportTarget.mode === 'SELLER_ISSUE_TO_MOD'
                 ? 'Escalate Issue to Moderator'
                 : `Report Seller: ${reportTarget.targetName}`}
@@ -3253,12 +3371,12 @@ export default function App() {
         </div>
       )}
 
-      {/* ESCROW CHECKOUT MODAL */}
+      {/* PROJECT / ESCROW CHECKOUT MODAL */}
       {hireModalService && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
             <div className="flex items-center gap-2 text-emerald-900 text-xs font-bold uppercase tracking-wider mb-2">
-              <Lock className="w-3.5 h-3.5" /> Protected On-Platform Escrow
+              <Lock className="w-3.5 h-3.5" /> Protected {myProjectLabel}
             </div>
             <h3 className="text-lg font-bold text-slate-900 mb-1">{hireModalService.title}</h3>
             <p className="text-xs text-slate-500 mb-4">
@@ -3281,7 +3399,7 @@ export default function App() {
 
               <div className="bg-stone-50 p-3.5 rounded-xl border border-stone-200 space-y-1.5 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-600">Order Escrow Amount ({currency})</span>
+                  <span className="text-slate-600">Project Amount ({currency})</span>
                   <span className="text-sm font-bold text-slate-900">
                     {formatCurrency(hireBreakdown.gross, currency)}
                   </span>
@@ -3314,7 +3432,7 @@ export default function App() {
                   disabled={processingOrder}
                   className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2.5 rounded-lg"
                 >
-                  {processingOrder ? 'Locking Funds...' : 'Fund Escrow & Start'}
+                  {processingOrder ? 'Locking Funds...' : `Fund ${myProjectLabel} & Start`}
                 </button>
               </div>
             </form>
@@ -3376,7 +3494,7 @@ export default function App() {
       {reviewOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200">
-            <h3 className="text-base font-bold text-slate-900 mb-1">Leave Rating & Review (Once Per Order)</h3>
+            <h3 className="text-base font-bold text-slate-900 mb-1">Leave Rating & Review (Once Per Project)</h3>
             <p className="text-xs text-slate-500 mb-4">
               Good ratings start at <strong>3.9</strong> (up to <strong>5.0</strong>). Ratings below <strong>3.9</strong> count as a bad rating and notify the moderator.
             </p>
@@ -3438,11 +3556,11 @@ export default function App() {
               Crowglo<span className="text-emerald-600">.</span>
             </span>
             <span className="text-xs text-slate-500">
-              Hire verified African skills and specialist • © Crowglo 2026
+              Hire verified African skills and specialists • © Crowglo 2026
             </span>
           </div>
           <p className="text-xs text-slate-400 text-center sm:text-right">
-            10% Seller Escrow Fee • 19 Currencies • 9 Languages • PWA Ready
+            10% Seller {myProjectLabel} Fee • 19 Currencies • 9 Languages • PWA Ready
           </p>
         </div>
       </footer>
@@ -3456,7 +3574,7 @@ export default function App() {
           {isSeller ? (
             <button
               type="button"
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => navigateTo('dashboard')}
               className={`flex flex-col items-center justify-center gap-0.5 ${
                 activeTab === 'dashboard' ? 'text-emerald-900' : 'text-slate-500'
               }`}
@@ -3467,7 +3585,7 @@ export default function App() {
           ) : (
             <button
               type="button"
-              onClick={() => setActiveTab('marketplace')}
+              onClick={() => navigateTo('marketplace')}
               className={`flex flex-col items-center justify-center gap-0.5 ${
                 activeTab === 'marketplace' ? 'text-emerald-900' : 'text-slate-500'
               }`}
@@ -3479,7 +3597,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab(session ? 'chat' : 'auth')}
+            onClick={() => navigateTo(session ? 'chat' : 'auth')}
             className={`flex flex-col items-center justify-center gap-0.5 ${
               activeTab === 'chat' ? 'text-emerald-900' : 'text-slate-500'
             }`}
@@ -3490,20 +3608,20 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab(session ? 'escrow' : 'auth')}
+            onClick={() => navigateTo(session ? 'escrow' : 'auth')}
             className={`flex flex-col items-center justify-center gap-0.5 ${
               activeTab === 'escrow' ? 'text-emerald-900' : 'text-slate-500'
             }`}
           >
             <BriefcaseBusiness className="w-4 h-4" />
-            <span>Escrow</span>
+            <span>{myProjectLabel}</span>
           </button>
 
           <button
             type="button"
             onClick={() => {
-              if (!session) return setActiveTab('auth');
-              setActiveTab(isSeller ? 'seller-studio' : 'settings');
+              if (!session) return navigateTo('auth');
+              navigateTo(isSeller ? 'seller-studio' : 'settings');
             }}
             className={`flex flex-col items-center justify-center gap-0.5 ${
               activeTab === 'seller-studio' || activeTab === 'settings'

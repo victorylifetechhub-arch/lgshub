@@ -33,7 +33,12 @@ import {
   Briefcase,
   RefreshCw,
   Store,
-  BriefcaseBusiness
+  BriefcaseBusiness,
+  Download,
+  Wallet,
+  Calendar,
+  LayoutDashboard,
+  Smartphone
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { CURRENCIES, formatCurrency } from './utils/currencies';
@@ -46,6 +51,7 @@ import {
 import { uploadGigImage16x9 } from './utils/gigImageUpload';
 import { inspectMessagePolicy } from './utils/chatPolicyFilter';
 import { LANGUAGES, t } from './utils/i18n';
+import { usePwaInstall } from './hooks/usePwaInstall';
 
 const MODERATOR_EMAIL = 'omoopeola1@gmail.com';
 const PLATFORM_FEE_RATE = 0.10;
@@ -87,6 +93,16 @@ function formatLastDelivery(isoDate) {
   });
 }
 
+function formatJoinedSince(isoDate) {
+  if (!isoDate) return 'Recently joined';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return 'Recently joined';
+  return d.toLocaleDateString(undefined, {
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 function calcFeeAndPayout(amountNgn) {
   const gross = Number(amountNgn || 0);
   const fee = Number((gross * PLATFORM_FEE_RATE).toFixed(2));
@@ -95,6 +111,14 @@ function calcFeeAndPayout(amountNgn) {
 }
 
 export default function App() {
+  const {
+    canPromptNative,
+    isInstalled,
+    showInstallGuide,
+    setShowInstallGuide,
+    triggerInstall,
+  } = usePwaInstall();
+
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
   const [myPrivateJwk, setMyPrivateJwk] = useState(null);
@@ -111,6 +135,7 @@ export default function App() {
   // Marketplace & Buyer Seller-Search + Saved Sellers state
   const [services, setServices] = useState([]);
   const [reviewsByService, setReviewsByService] = useState({});
+  const [allReviews, setAllReviews] = useState([]);
   const [reviewedOrderIds, setReviewedOrderIds] = useState(new Set());
   const [savedSellerIds, setSavedSellerIds] = useState(new Set());
   const [onlySavedSellers, setOnlySavedSellers] = useState(false);
@@ -122,8 +147,13 @@ export default function App() {
   const [copiedProfileId, setCopiedProfileId] = useState(null);
   const [loadingServices, setLoadingServices] = useState(true);
 
-  // Seller Profile Modal state
-  const [inspectedSeller, setInspectedSeller] = useState(null);
+  // Any-User Profile Modal state (works for sellers, buyers, and reviewers)
+  const [inspectedUser, setInspectedUser] = useState(null);
+
+  // Seller Bio editing state in Dashboard
+  const [bioDraft, setBioDraft] = useState('');
+  const [savingBio, setSavingBio] = useState(false);
+  const [bioSavedMsg, setBioSavedMsg] = useState('');
 
   // Report / Dispute / Moderator Escalation Modal state
   const [reportTarget, setReportTarget] = useState(null);
@@ -224,6 +254,7 @@ export default function App() {
         setSavedSellerIds(new Set());
         setOnlySavedSellers(false);
         setShowHomeLangFlag(true);
+        setActiveTab('marketplace');
       }
     });
 
@@ -232,8 +263,8 @@ export default function App() {
       const sellerParam = params.get('seller');
       if (sellerParam && Array.isArray(loadedServices)) {
         const match = loadedServices.find((s) => s.seller_id === sellerParam);
-        if (match) {
-          setInspectedSeller({ seller: match.profiles, service: match });
+        if (match?.profiles) {
+          openUserProfile(match.profiles, match);
         }
       }
     });
@@ -241,8 +272,25 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  async function openUserProfile(userObj, serviceObj = null) {
+    if (!userObj?.id) return;
+    const { data: freshProfile } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', userObj.id)
+      .maybeSingle();
+
+    setInspectedUser({
+      user: freshProfile || userObj,
+      service: serviceObj,
+    });
+  }
+
   async function initializeUserSession(userId) {
-    await fetchUserProfile(userId);
+    const prof = await fetchUserProfile(userId);
+    if (prof?.role === 'seller') {
+      setActiveTab((prev) => (prev === 'marketplace' ? 'dashboard' : prev));
+    }
     const privJwk = await ensureUserKeyPair(userId);
     setMyPrivateJwk(privJwk);
     fetchMyEscrowOrders(userId);
@@ -335,6 +383,22 @@ export default function App() {
 
     return () => supabase.removeChannel(channel);
   }, [activeThread, myPrivateJwk, session?.user?.id]);
+
+  async function handleSaveSellerBio(e) {
+    e.preventDefault();
+    if (!session?.user?.id) return;
+    setSavingBio(true);
+    setBioSavedMsg('');
+    const { error } = await supabase
+      .from('profiles')
+      .update({ bio: bioDraft.trim() })
+      .eq('id', session.user.id);
+    setSavingBio(false);
+    if (!error) {
+      await fetchUserProfile(session.user.id);
+      setBioSavedMsg('Bio updated.');
+    }
+  }
 
   async function handleRotateEncryptionKey() {
     if (!session?.user?.id) return;
@@ -546,9 +610,11 @@ export default function App() {
     const { data } = await supabase.from('profiles').select('*').eq('id', userId).single();
     if (data) {
       setProfile(data);
+      setBioDraft(data.bio || '');
       if (data.preferred_language) setLang(data.preferred_language);
       setShowHomeLangFlag(Boolean(data.show_home_lang_flag));
     }
+    return data || null;
   }
 
   async function fetchServices() {
@@ -563,6 +629,8 @@ export default function App() {
           avatar_url,
           city,
           bio,
+          role,
+          created_at,
           is_identity_verified,
           public_key,
           last_delivery_at,
@@ -585,11 +653,12 @@ export default function App() {
       .from('service_reviews')
       .select(`
         *,
-        buyer:buyer_id (id, full_name)
+        buyer:buyer_id (id, full_name, avatar_url, city, bio, created_at)
       `)
       .order('created_at', { ascending: false });
 
     if (data) {
+      setAllReviews(data);
       const grouped = {};
       const doneOrders = new Set();
       for (const r of data) {
@@ -608,8 +677,8 @@ export default function App() {
       .select(`
         *,
         services (id, title, category),
-        buyer:buyer_id (id, full_name),
-        seller:seller_id (id, full_name, avatar_url)
+        buyer:buyer_id (id, full_name, avatar_url, city, bio, created_at),
+        seller:seller_id (id, full_name, avatar_url, city, bio, created_at, last_delivery_at)
       `)
       .or(`buyer_id.eq.${userId},seller_id.eq.${userId}`)
       .order('created_at', { ascending: false });
@@ -702,8 +771,8 @@ export default function App() {
       .select(`
         *,
         services (id, title, price_ngn, cover_image_url),
-        buyer:buyer_id (id, full_name, avatar_url, public_key),
-        seller:seller_id (id, full_name, avatar_url, public_key)
+        buyer:buyer_id (id, full_name, avatar_url, city, bio, created_at, public_key),
+        seller:seller_id (id, full_name, avatar_url, city, bio, created_at, last_delivery_at, public_key)
       `)
       .or(`buyer_id.eq.${userId},seller_id.eq.${userId}`)
       .order('created_at', { ascending: false });
@@ -732,8 +801,8 @@ export default function App() {
       .select(`
         *,
         services (id, title, price_ngn, cover_image_url),
-        buyer:buyer_id (id, full_name, avatar_url, public_key),
-        seller:seller_id (id, full_name, avatar_url, public_key)
+        buyer:buyer_id (id, full_name, avatar_url, city, bio, created_at, public_key),
+        seller:seller_id (id, full_name, avatar_url, city, bio, created_at, last_delivery_at, public_key)
       `)
       .eq('service_id', service.id)
       .eq('buyer_id', session.user.id)
@@ -757,8 +826,8 @@ export default function App() {
       .select(`
         *,
         services (id, title, price_ngn, cover_image_url),
-        buyer:buyer_id (id, full_name, avatar_url, public_key),
-        seller:seller_id (id, full_name, avatar_url, public_key)
+        buyer:buyer_id (id, full_name, avatar_url, city, bio, created_at, public_key),
+        seller:seller_id (id, full_name, avatar_url, city, bio, created_at, last_delivery_at, public_key)
       `)
       .single();
 
@@ -968,12 +1037,11 @@ export default function App() {
 
         setShowHomeLangFlag(false);
         await initializeUserSession(userId);
-        setActiveTab(role === 'seller' ? 'seller-studio' : 'marketplace');
+        setActiveTab(role === 'seller' ? 'dashboard' : 'marketplace');
       } else {
         const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
         if (signInError) throw signInError;
         setShowHomeLangFlag(false);
-        setActiveTab('marketplace');
       }
     } catch (err) {
       setAuthError(err.message);
@@ -1118,6 +1186,7 @@ export default function App() {
       setProofFile(null);
       fetchMyEscrowOrders(session.user.id);
       fetchServices();
+      fetchUserProfile(session.user.id);
     } catch (err) {
       alert(`Proof upload failed: ${err.message}`);
     } finally {
@@ -1239,6 +1308,22 @@ export default function App() {
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
+  // Seller earnings summary from seller's orders
+  const sellerOrders = myOrders.filter((o) => o.seller_id === session?.user?.id);
+  const sellerReleasedNetNgn = sellerOrders
+    .filter((o) => o.status === 'RELEASED')
+    .reduce((sum, o) => sum + calcFeeAndPayout(o.amount_ngn).net, 0);
+  const sellerEscrowPendingNetNgn = sellerOrders
+    .filter((o) => o.status === 'FUNDED_IN_ESCROW' || o.status === 'DELIVERED')
+    .reduce((sum, o) => sum + calcFeeAndPayout(o.amount_ngn).net, 0);
+  const sellerReviews = allReviews.filter((r) => r.seller_id === session?.user?.id);
+  const sellerAvgRating =
+    sellerReviews.length > 0
+      ? (
+          sellerReviews.reduce((acc, r) => acc + Number(r.rating || 5), 0) / sellerReviews.length
+        ).toFixed(1)
+      : Number(profile?.rating || 5.0).toFixed(1);
+
   const filteredServices = services.filter((srv) => {
     const matchesCat = selectedCategory === 'All Services' || srv.category === selectedCategory;
     const matchesCity = selectedCity === 'All Cities' || srv.city === selectedCity;
@@ -1282,7 +1367,7 @@ export default function App() {
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div
-            onClick={() => setActiveTab('marketplace')}
+            onClick={() => setActiveTab(isSeller ? 'dashboard' : 'marketplace')}
             className="flex items-center gap-2 sm:gap-2.5 cursor-pointer min-w-0"
           >
             <div className="w-9 h-9 rounded-lg bg-emerald-900 text-amber-400 flex items-center justify-center font-bold tracking-tight text-sm shrink-0">
@@ -1299,12 +1384,24 @@ export default function App() {
           </div>
 
           <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
-            <button
-              onClick={() => setActiveTab('marketplace')}
-              className={activeTab === 'marketplace' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
-            >
-              {t(lang, 'browseTalent')}
-            </button>
+            {isSeller ? (
+              <button
+                onClick={() => setActiveTab('dashboard')}
+                className={`inline-flex items-center gap-1.5 ${
+                  activeTab === 'dashboard' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'
+                }`}
+              >
+                <LayoutDashboard className="w-3.5 h-3.5" /> Dashboard
+              </button>
+            ) : (
+              <button
+                onClick={() => setActiveTab('marketplace')}
+                className={activeTab === 'marketplace' ? 'text-emerald-900 font-semibold' : 'hover:text-slate-900'}
+              >
+                {t(lang, 'browseTalent')}
+              </button>
+            )}
+
             {session && (
               <>
                 <button
@@ -1323,6 +1420,7 @@ export default function App() {
                 </button>
               </>
             )}
+
             {isSeller && (
               <>
                 <button
@@ -1346,6 +1444,7 @@ export default function App() {
                 </button>
               </>
             )}
+
             {session && (
               <button
                 onClick={() => setActiveTab('settings')}
@@ -1354,6 +1453,7 @@ export default function App() {
                 {t(lang, 'settings')}
               </button>
             )}
+
             {isModerator && (
               <button
                 onClick={() => setActiveTab('moderator')}
@@ -1368,7 +1468,19 @@ export default function App() {
             )}
           </nav>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 relative shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 relative shrink-0">
+            {/* Always-available Download / Install PWA Button */}
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={triggerInstall}
+                className="inline-flex items-center gap-1 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-lg transition whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>{canPromptNative ? 'Download App' : 'Get App'}</span>
+              </button>
+            )}
+
             <div className="flex items-center gap-1 bg-stone-100 border border-stone-200 rounded-lg px-2 py-1.5">
               <Globe className="w-3.5 h-3.5 text-slate-500 hidden sm:block" />
               <select
@@ -1431,11 +1543,18 @@ export default function App() {
             {session ? (
               <div className="flex items-center gap-1.5 sm:gap-2">
                 {profile?.avatar_url && (
-                  <img
-                    src={profile.avatar_url}
-                    alt={profile.full_name}
-                    className="w-8 h-8 rounded-full object-cover border border-stone-300"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => openUserProfile(profile)}
+                    className="rounded-full focus:outline-none"
+                    title="View your profile"
+                  >
+                    <img
+                      src={profile.avatar_url}
+                      alt={profile.full_name}
+                      className="w-8 h-8 rounded-full object-cover border border-stone-300"
+                    />
+                  </button>
                 )}
                 <button
                   onClick={() => supabase.auth.signOut()}
@@ -1480,7 +1599,159 @@ export default function App() {
           </div>
         )}
 
-        {/* MARKETPLACE VIEW */}
+        {/* SELLER DASHBOARD (For Sellers instead of Explore) */}
+        {activeTab === 'dashboard' && isSeller && profile && (
+          <div className="space-y-6">
+            <section className="bg-slate-900 text-white rounded-2xl p-5 sm:p-8 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => openUserProfile(profile)}
+                  className="shrink-0 rounded-full focus:outline-none"
+                >
+                  <img
+                    src={profile.avatar_url || 'https://placehold.co/80x80'}
+                    alt={profile.full_name}
+                    className="w-16 h-16 rounded-full object-cover border-2 border-amber-400"
+                  />
+                </button>
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-400 mb-1">
+                    <LayoutDashboard className="w-3.5 h-3.5" /> Seller Dashboard • Crowglo
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openUserProfile(profile)}
+                    className="text-xl sm:text-2xl font-bold text-left hover:underline block"
+                  >
+                    {profile.full_name}
+                  </button>
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    {profile.city} • Joined {formatJoinedSince(profile.created_at)} • Last delivery: {formatLastDelivery(profile.last_delivery_at)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('seller-studio')}
+                  className="bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold px-4 py-2.5 rounded-lg inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" /> Publish Service
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('escrow')}
+                  className="bg-emerald-800 hover:bg-emerald-700 text-white text-xs font-semibold px-4 py-2.5 rounded-lg"
+                >
+                  Manage Orders ({sellerOrders.length})
+                </button>
+              </div>
+            </section>
+
+            {/* Earnings, Rating & Account KPIs */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-stone-200 rounded-xl p-4">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Available Earnings (90% Net)</span>
+                  <Wallet className="w-4 h-4 text-emerald-800" />
+                </div>
+                <p className="text-xl font-bold text-emerald-900">
+                  {formatCurrency(sellerReleasedNetNgn, currency)}
+                </p>
+                <span className="text-[11px] text-slate-400">After 10% platform fee</span>
+              </div>
+
+              <div className="bg-white border border-stone-200 rounded-xl p-4">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>In Escrow (Pending Release)</span>
+                  <Lock className="w-4 h-4 text-amber-700" />
+                </div>
+                <p className="text-xl font-bold text-slate-900">
+                  {formatCurrency(sellerEscrowPendingNetNgn, currency)}
+                </p>
+                <span className="text-[11px] text-slate-400">Net payout once released</span>
+              </div>
+
+              <div className="bg-white border border-stone-200 rounded-xl p-4">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Rating & Reviews</span>
+                  <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                </div>
+                <p className="text-xl font-bold text-slate-900">
+                  {sellerAvgRating} ★ ({sellerReviews.length})
+                </p>
+                <span className="text-[11px] text-slate-400">Good rating threshold: 3.9+</span>
+              </div>
+
+              <div className="bg-white border border-stone-200 rounded-xl p-4">
+                <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+                  <span>Account & Verification</span>
+                  <UserCheck className="w-4 h-4 text-emerald-800" />
+                </div>
+                <p className="text-sm font-bold text-slate-900 truncate">{session.user.email}</p>
+                <span className="text-[11px] text-emerald-800 font-medium">
+                  {profile.is_identity_verified ? 'Portrait Verified' : 'Pending Verification'}
+                </span>
+              </div>
+            </div>
+
+            {/* Bio & Account Summary */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-white border border-stone-200 rounded-2xl p-5">
+                <h3 className="text-base font-bold text-slate-900 mb-2">Seller Bio & Profile</h3>
+                <p className="text-xs text-slate-500 mb-3">
+                  Update your bio so buyers see your experience when clicking your name or photo.
+                </p>
+                {bioSavedMsg && (
+                  <div className="mb-3 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+                    {bioSavedMsg}
+                  </div>
+                )}
+                <form onSubmit={handleSaveSellerBio} className="space-y-3">
+                  <textarea
+                    rows={4}
+                    value={bioDraft}
+                    onChange={(e) => setBioDraft(e.target.value)}
+                    placeholder="Describe your trade, experience, turnaround time, and equipment..."
+                    className="w-full border border-stone-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingBio}
+                    className="bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-semibold px-4 py-2 rounded-lg"
+                  >
+                    {savingBio ? 'Saving Bio...' : 'Save Bio'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="bg-white border border-stone-200 rounded-2xl p-5 space-y-3">
+                <h3 className="text-base font-bold text-slate-900">Account & Activity Details</h3>
+                <div className="text-xs space-y-2 text-slate-700">
+                  <p><strong>Full Name:</strong> {profile.full_name}</p>
+                  <p><strong>Account Email:</strong> {session.user.email}</p>
+                  <p><strong>City:</strong> {profile.city}</p>
+                  <p><strong>Joined Since:</strong> {formatJoinedSince(profile.created_at)}</p>
+                  <p><strong>Last Delivery:</strong> {formatLastDelivery(profile.last_delivery_at)}</p>
+                  <p><strong>Completed Jobs:</strong> {profile.completed_jobs || 0}</p>
+                </div>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => openUserProfile(profile)}
+                    className="border border-stone-300 hover:bg-stone-100 text-slate-800 text-xs font-semibold px-3.5 py-2 rounded-lg"
+                  >
+                    Preview Public Profile Modal
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* BUYER MARKETPLACE / EXPLORE VIEW */}
         {activeTab === 'marketplace' && (
           <>
             {showHomeLangFlag && (
@@ -1653,13 +1924,13 @@ export default function App() {
                               <img
                                 src={srv.profiles?.avatar_url}
                                 alt={srv.profiles?.full_name}
-                                onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
+                                onClick={() => openUserProfile(srv.profiles, srv)}
                                 className="w-9 h-9 rounded-full object-cover border border-stone-200 bg-stone-100 cursor-pointer shrink-0"
                               />
                               <div className="min-w-0">
                                 <button
                                   type="button"
-                                  onClick={() => setInspectedSeller({ seller: srv.profiles, service: srv })}
+                                  onClick={() => openUserProfile(srv.profiles, srv)}
                                   className="flex items-center gap-1.5 text-left group"
                                 >
                                   <h3 className="text-xs font-semibold text-slate-900 group-hover:underline truncate">
@@ -1816,7 +2087,11 @@ export default function App() {
                           <img
                             src={peer?.avatar_url || 'https://placehold.co/40x40'}
                             alt={peer?.full_name}
-                            className="w-9 h-9 rounded-full object-cover border border-stone-200 shrink-0"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openUserProfile(peer);
+                            }}
+                            className="w-9 h-9 rounded-full object-cover border border-stone-200 shrink-0 cursor-pointer"
                           />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-bold text-slate-900 truncate">{peer?.full_name}</p>
@@ -1846,7 +2121,14 @@ export default function App() {
                   <div className="p-3 sm:p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 bg-white">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-800 font-semibold truncate">
-                        <Lock className="w-3 h-3 shrink-0" /> Protected Thread • Buyer: {activeThread.buyer?.full_name}
+                        <Lock className="w-3 h-3 shrink-0" /> Protected Thread •{' '}
+                        <button
+                          type="button"
+                          onClick={() => openUserProfile(activeThread.buyer)}
+                          className="underline hover:text-emerald-950"
+                        >
+                          Buyer: {activeThread.buyer?.full_name}
+                        </button>
                       </div>
                       <h3 className="text-sm font-bold text-slate-900 truncate">{activeThread.services?.title}</h3>
                     </div>
@@ -1915,6 +2197,10 @@ export default function App() {
                   <div className="flex-1 p-3 sm:p-4 overflow-y-auto space-y-3 max-h-[340px] bg-stone-50/40">
                     {decryptedMessages.map((m) => {
                       const mine = m.sender_id === session.user.id;
+                      const senderUser =
+                        m.sender_id === activeThread.buyer_id
+                          ? activeThread.buyer
+                          : activeThread.seller;
                       const senderName =
                         m.sender_id === activeThread.buyer_id
                           ? `Buyer (${activeThread.buyer?.full_name || 'Buyer'})`
@@ -1927,9 +2213,13 @@ export default function App() {
                             mine ? 'ml-auto items-end' : 'mr-auto items-start'
                           }`}
                         >
-                          <span className="text-[10px] font-semibold text-slate-500 mb-0.5 px-1">
+                          <button
+                            type="button"
+                            onClick={() => openUserProfile(senderUser)}
+                            className="text-[10px] font-semibold text-slate-500 hover:underline mb-0.5 px-1 text-left"
+                          >
                             {senderName}
-                          </span>
+                          </button>
                           <div
                             className={`rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words ${
                               mine
@@ -2063,10 +2353,17 @@ export default function App() {
                 <img
                   src={profile.avatar_url}
                   alt={profile.full_name}
-                  className="w-14 h-14 rounded-full object-cover border border-stone-300 shrink-0"
+                  onClick={() => openUserProfile(profile)}
+                  className="w-14 h-14 rounded-full object-cover border border-stone-300 shrink-0 cursor-pointer"
                 />
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900">{profile.full_name}</h2>
+                  <button
+                    type="button"
+                    onClick={() => openUserProfile(profile)}
+                    className="text-lg font-bold text-slate-900 hover:underline text-left block"
+                  >
+                    {profile.full_name}
+                  </button>
                   <p className="text-xs text-emerald-800 font-medium flex items-center gap-1">
                     <FileCheck2 className="w-3.5 h-3.5 shrink-0" /> Verified Seller • {profile.city} • {profile.completed_jobs || 0} Completed Jobs
                   </p>
@@ -2290,13 +2587,21 @@ export default function App() {
                             >
                               {ord.status.replace(/_/g, ' ')}
                             </span>
-                            <span className="text-xs font-semibold text-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => openUserProfile(ord.buyer)}
+                              className="text-xs font-semibold text-slate-700 hover:underline"
+                            >
                               Buyer: {ord.buyer?.full_name || 'Buyer'}
-                            </span>
+                            </button>
                             <span className="text-xs text-slate-400">•</span>
-                            <span className="text-xs text-slate-500">
+                            <button
+                              type="button"
+                              onClick={() => openUserProfile(ord.seller)}
+                              className="text-xs text-slate-500 hover:underline"
+                            >
                               Seller: {ord.seller?.full_name || 'Seller'}
-                            </span>
+                            </button>
                           </div>
                           <h3 className="text-base font-bold text-slate-900">{ord.services?.title}</h3>
                           <p className="text-xs text-slate-600 mt-1">{ord.requirements}</p>
@@ -2718,122 +3023,176 @@ export default function App() {
         )}
       </main>
 
-      {/* SELLER PROFILE MODAL */}
-      {inspectedSeller && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 border border-stone-200 space-y-4 max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <img
-                  src={inspectedSeller.seller?.avatar_url}
-                  alt={inspectedSeller.seller?.full_name}
-                  className="w-14 h-14 rounded-full object-cover border border-stone-200 shrink-0"
-                />
+      {/* ANY-USER PROFILE MODAL (Ratings, Reviews, Last Delivery, Joined Since, Bio) */}
+      {inspectedUser && (() => {
+        const u = inspectedUser.user;
+        const userReviews = allReviews.filter((r) => r.seller_id === u.id);
+        const goodCount = userReviews.filter((r) => Number(r.rating) >= 3.9).length;
+        const badCount = userReviews.filter((r) => Number(r.rating) < 3.9).length;
+        const avgRating =
+          userReviews.length > 0
+            ? (
+                userReviews.reduce((acc, r) => acc + Number(r.rating || 5), 0) / userReviews.length
+              ).toFixed(1)
+            : Number(inspectedUser.service?.rating || u.rating || 5.0).toFixed(1);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 border border-stone-200 space-y-4 max-h-[90dvh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={u.avatar_url || 'https://placehold.co/64x64'}
+                    alt={u.full_name}
+                    className="w-14 h-14 rounded-full object-cover border border-stone-200 shrink-0"
+                  />
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
+                      {u.full_name}
+                      {u.is_identity_verified && (
+                        <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {u.city || 'Africa'} • Rating: <strong>{avgRating} ★</strong>
+                    </p>
+                    <p className="text-xs text-slate-600 flex items-center gap-1 mt-0.5">
+                      <Calendar className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
+                      Joined since: <strong>{formatJoinedSince(u.created_at)}</strong>
+                    </p>
+                    <p className="text-xs text-emerald-800 font-medium mt-0.5">
+                      Last delivery: {formatLastDelivery(u.last_delivery_at)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setInspectedUser(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {u.bio && (
+                <div className="bg-stone-50 border border-stone-100 rounded-xl p-3 text-xs text-slate-700 leading-relaxed">
+                  <span className="font-bold text-slate-900 block mb-0.5">Bio</span>
+                  {u.bio}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 text-center bg-stone-50 p-2.5 rounded-xl border border-stone-100 text-xs">
                 <div>
-                  <h3 className="text-base font-bold text-slate-900 flex items-center gap-1.5">
-                    {inspectedSeller.seller?.full_name}
-                    {inspectedSeller.seller?.is_identity_verified && (
-                      <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-                    )}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {inspectedSeller.seller?.city} • Rating:{' '}
-                    <strong>{Number(inspectedSeller.service?.rating || 5).toFixed(1)} ★</strong> •{' '}
-                    <strong>{inspectedSeller.service?.completed_jobs ?? inspectedSeller.seller?.completed_jobs ?? 0}</strong> Completed Jobs
-                  </p>
-                  <p className="text-xs text-emerald-800 font-medium mt-0.5">
-                    Last Delivery: {formatLastDelivery(inspectedSeller.seller?.last_delivery_at)}
-                  </p>
+                  <span className="text-slate-500 block text-[11px]">Good Ratings (3.9–5.0)</span>
+                  <strong className="text-emerald-900">{goodCount}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[11px]">Below 3.9 Ratings</span>
+                  <strong className="text-red-700">{badCount}</strong>
                 </div>
               </div>
+
+              <div className="flex items-center justify-between gap-2 bg-stone-50 border border-stone-200 rounded-lg px-3 py-2 text-[11px]">
+                <span className="truncate text-slate-600">{getSellerProfileUrl(u.id)}</span>
+                <button
+                  type="button"
+                  onClick={() => handleCopySellerProfileLink(u.id)}
+                  className="font-bold text-emerald-900 shrink-0"
+                >
+                  {copiedProfileId === u.id ? 'Copied!' : 'Copy Link'}
+                </button>
+              </div>
+
+              <div className="border-t border-stone-100 pt-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  Ratings & Reviews ({userReviews.length})
+                </h4>
+                {userReviews.length === 0 ? (
+                  <p className="text-xs text-slate-500">No reviews recorded yet (5.0 ★ default).</p>
+                ) : (
+                  <div className="space-y-2 max-h-44 overflow-y-auto">
+                    {userReviews.map((rev) => (
+                      <div key={rev.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-100">
+                        <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
+                          <button
+                            type="button"
+                            onClick={() => rev.buyer && openUserProfile(rev.buyer)}
+                            className="hover:underline text-left"
+                          >
+                            {rev.buyer?.full_name || 'Verified Buyer'}
+                          </button>
+                          <span className={Number(rev.rating) < 3.9 ? 'text-red-700' : 'text-emerald-900'}>
+                            {Number(rev.rating).toFixed(1)} ★ {Number(rev.rating) < 3.9 ? '(Bad)' : '(Good)'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">{rev.comment}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {session && session.user.id !== u.id && !isSeller && (
+                <div className="pt-2 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSaveSeller(u.id)}
+                    className="text-xs font-bold text-emerald-900 hover:underline"
+                  >
+                    {savedSellerIds.has(u.id) ? '✓ Saved Seller' : '+ Save Seller'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedUser(null);
+                      setReportTarget({
+                        mode: 'BUYER_REPORT_SELLER',
+                        targetUserId: u.id,
+                        targetName: u.full_name || 'User',
+                      });
+                    }}
+                    className="text-xs font-bold text-red-700 hover:underline"
+                  >
+                    Report to Moderator
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* PWA INSTALL GUIDE MODAL (Fallback when browser does not auto-show prompt) */}
+      {showInstallGuide && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 sm:p-6 border border-stone-200 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
+                <Smartphone className="w-4 h-4" /> Install Crowglo App
+              </div>
               <button
-                onClick={() => setInspectedSeller(null)}
+                type="button"
+                onClick={() => setShowInstallGuide(false)}
                 className="p-1 text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-
-            {(() => {
-              const list = reviewsByService[inspectedSeller.service?.id] || [];
-              const goodCount = list.filter((r) => Number(r.rating) >= 3.9).length;
-              const badCount = list.filter((r) => Number(r.rating) < 3.9).length;
-              return (
-                <div className="grid grid-cols-2 gap-2 text-center bg-stone-50 p-2.5 rounded-xl border border-stone-100 text-xs">
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">Good Ratings (3.9–5.0)</span>
-                    <strong className="text-emerald-900">{goodCount}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 block text-[11px]">Below 3.9 Ratings</span>
-                    <strong className="text-red-700">{badCount}</strong>
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div className="flex items-center justify-between gap-2 bg-stone-50 border border-stone-200 rounded-lg px-3 py-2 text-[11px]">
-              <span className="truncate text-slate-600">
-                {getSellerProfileUrl(inspectedSeller.service?.seller_id)}
-              </span>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your browser did not pop the automatic install banner. You can still install <strong>Crowglo</strong> on your phone or desktop in two steps:
+            </p>
+            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 text-xs space-y-2 text-slate-700">
+              <p><strong>Android / Chrome / Edge:</strong> Tap the browser menu (<strong>⋮</strong>) → select <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>
+              <p><strong>iPhone / iPad (Safari):</strong> Tap the <strong>Share</strong> icon → scroll down and tap <strong>Add to Home Screen</strong>.</p>
+            </div>
+            <div className="flex justify-end">
               <button
                 type="button"
-                onClick={() => handleCopySellerProfileLink(inspectedSeller.service?.seller_id)}
-                className="font-bold text-emerald-900 shrink-0"
+                onClick={() => setShowInstallGuide(false)}
+                className="bg-emerald-900 text-white text-xs font-semibold px-4 py-2 rounded-lg"
               >
-                {copiedProfileId === inspectedSeller.service?.seller_id ? 'Copied!' : 'Copy Link'}
+                Got It
               </button>
             </div>
-
-            <div className="border-t border-stone-100 pt-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                Buyer Reviews
-              </h4>
-              {(reviewsByService[inspectedSeller.service?.id] || []).length === 0 ? (
-                <p className="text-xs text-slate-500">Verified specialist (5.0 ★ default).</p>
-              ) : (
-                <div className="space-y-2 max-h-40 overflow-y-auto">
-                  {(reviewsByService[inspectedSeller.service?.id] || []).map((rev) => (
-                    <div key={rev.id} className="p-2.5 rounded-lg bg-stone-50 border border-stone-100">
-                      <div className="flex items-center justify-between text-xs font-semibold text-slate-900">
-                        <span>{rev.buyer?.full_name || 'Verified Buyer'}</span>
-                        <span className={Number(rev.rating) < 3.9 ? 'text-red-700' : 'text-emerald-900'}>
-                          {Number(rev.rating).toFixed(1)} ★ {Number(rev.rating) < 3.9 ? '(Bad)' : '(Good)'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 mt-1">{rev.comment}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {session && session.user.id !== inspectedSeller.service?.seller_id && !isSeller && (
-              <div className="pt-2 flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => handleToggleSaveSeller(inspectedSeller.service?.seller_id)}
-                  className="text-xs font-bold text-emerald-900 hover:underline"
-                >
-                  {savedSellerIds.has(inspectedSeller.service?.seller_id) ? '✓ Saved Seller' : '+ Save Seller'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const s = inspectedSeller;
-                    setInspectedSeller(null);
-                    setReportTarget({
-                      mode: 'BUYER_REPORT_SELLER',
-                      targetUserId: s.service?.seller_id,
-                      targetName: s.seller?.full_name || 'Seller',
-                    });
-                  }}
-                  className="text-xs font-bold text-red-700 hover:underline"
-                >
-                  Report Seller to Moderator
-                </button>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -3094,16 +3453,29 @@ export default function App() {
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
       >
         <div className="grid grid-cols-4 h-14 text-[11px] font-semibold">
-          <button
-            type="button"
-            onClick={() => setActiveTab('marketplace')}
-            className={`flex flex-col items-center justify-center gap-0.5 ${
-              activeTab === 'marketplace' ? 'text-emerald-900' : 'text-slate-500'
-            }`}
-          >
-            <Store className="w-4 h-4" />
-            <span>Explore</span>
-          </button>
+          {isSeller ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className={`flex flex-col items-center justify-center gap-0.5 ${
+                activeTab === 'dashboard' ? 'text-emerald-900' : 'text-slate-500'
+              }`}
+            >
+              <LayoutDashboard className="w-4 h-4" />
+              <span>Dashboard</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setActiveTab('marketplace')}
+              className={`flex flex-col items-center justify-center gap-0.5 ${
+                activeTab === 'marketplace' ? 'text-emerald-900' : 'text-slate-500'
+              }`}
+            >
+              <Store className="w-4 h-4" />
+              <span>Explore</span>
+            </button>
+          )}
 
           <button
             type="button"

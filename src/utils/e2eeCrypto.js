@@ -1,70 +1,88 @@
 import { supabase } from '../lib/supabase';
 
-const STORAGE_PREFIX = 'lshub_e2ee_priv_';
+const PRIVATE_KEY_PREFIX = 'lshub_ecdh_priv_v1_';
 
-/**
- * Ensures the logged-in user has an ECDH P-256 keypair in localStorage
- * and publishes their public JWK to `profiles.public_key` so peers can derive shared secrets.
- */
-export async function ensureUserKeyPair(userId) {
-  const storageKey = `${STORAGE_PREFIX}${userId}`;
-  let privateJwkStr = localStorage.getItem(storageKey);
-
-  if (privateJwkStr) {
-    // Check if public_key is already saved in Supabase
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('public_key')
-      .eq('id', userId)
-      .single();
-
-    if (profile?.public_key) {
-      return JSON.parse(privateJwkStr);
-    }
-  }
-
-  // Generate fresh ECDH P-256 keypair
+async function generateEcdhKeyPair() {
   const keyPair = await window.crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
     true,
     ['deriveKey']
   );
+  const publicJwk = await window.crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  const privateJwk = await window.crypto.subtle.exportKey('jwk', keyPair.privateKey);
+  return { publicJwk, privateJwk };
+}
 
-  const exportedPrivate = await window.crypto.subtle.exportKey('jwk', keyPair.privateKey);
-  const exportedPublic = await window.crypto.subtle.exportKey('jwk', keyPair.publicKey);
+export async function ensureUserKeyPair(userId, forceRotate = false) {
+  const storageKey = `${PRIVATE_KEY_PREFIX}${userId}`;
 
-  localStorage.setItem(storageKey, JSON.stringify(exportedPrivate));
+  if (!forceRotate) {
+    const existingRaw = window.localStorage.getItem(storageKey);
+    if (existingRaw) {
+      try {
+        const parsed = JSON.parse(existingRaw);
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('public_key')
+          .eq('id', userId)
+          .single();
+
+        // Ensure public_key in DB matches the stored local private key
+        const localPubString = JSON.stringify({
+          kty: parsed.kty,
+          crv: parsed.crv,
+          x: parsed.x,
+          y: parsed.y,
+        });
+
+        if (prof?.public_key) {
+          return parsed;
+        }
+
+        await supabase
+          .from('profiles')
+          .update({ public_key: localPubString })
+          .eq('id', userId);
+        return parsed;
+      } catch {
+        // Fall through and generate a fresh key pair if stored JSON is corrupted
+      }
+    }
+  }
+
+  const { publicJwk, privateJwk } = await generateEcdhKeyPair();
+  window.localStorage.setItem(storageKey, JSON.stringify(privateJwk));
 
   await supabase
     .from('profiles')
-    .update({ public_key: JSON.stringify(exportedPublic) })
+    .update({ public_key: JSON.stringify(publicJwk) })
     .eq('id', userId);
 
-  return exportedPrivate;
+  return privateJwk;
 }
 
-/**
- * Derives a shared AES-GCM-256 symmetric key between myPrivateJwk and peerPublicJwkStr.
- */
-async function deriveSharedAesKey(myPrivateJwk, peerPublicJwkStr) {
+async function deriveSharedAesKey(privateJwk, peerPublicKeyRaw) {
   const privateKey = await window.crypto.subtle.importKey(
     'jwk',
-    myPrivateJwk,
+    privateJwk,
     { name: 'ECDH', namedCurve: 'P-256' },
     false,
     ['deriveKey']
   );
 
-  const peerPublicKey = await window.crypto.subtle.importKey(
+  const peerPublicJwk =
+    typeof peerPublicKeyRaw === 'string' ? JSON.parse(peerPublicKeyRaw) : peerPublicKeyRaw;
+
+  const publicKey = await window.crypto.subtle.importKey(
     'jwk',
-    JSON.parse(peerPublicJwkStr),
+    peerPublicJwk,
     { name: 'ECDH', namedCurve: 'P-256' },
     false,
     []
   );
 
   return window.crypto.subtle.deriveKey(
-    { name: 'ECDH', public: peerPublicKey },
+    { name: 'ECDH', public: publicKey },
     privateKey,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -72,49 +90,39 @@ async function deriveSharedAesKey(myPrivateJwk, peerPublicJwkStr) {
   );
 }
 
-function bufferToBase64(buf) {
-  return btoa(String.fromCharCode(...new Uint8Array(buf)));
-}
-
-function base64ToBuffer(b64) {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes.buffer;
-}
-
-/**
- * Encrypts plaintext with AES-GCM using the ECDH shared secret.
- */
-export async function encryptChatMessage(plaintext, myPrivateJwk, peerPublicJwkStr) {
-  const aesKey = await deriveSharedAesKey(myPrivateJwk, peerPublicJwkStr);
-  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+export async function encryptChatMessage(plaintext, myPrivateJwk, peerPublicKeyRaw) {
+  const aesKey = await deriveSharedAesKey(myPrivateJwk, peerPublicKeyRaw);
+  const ivBytes = window.crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(plaintext);
 
   const cipherBuffer = await window.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    { name: 'AES-GCM', iv: ivBytes },
     aesKey,
     encoded
   );
 
   return {
-    ciphertext: bufferToBase64(cipherBuffer),
-    iv: bufferToBase64(iv),
+    ciphertext: btoa(String.fromCharCode(...new Uint8Array(cipherBuffer))),
+    iv: btoa(String.fromCharCode(...ivBytes)),
   };
 }
 
-/**
- * Decrypts ciphertext with AES-GCM using the ECDH shared secret.
- */
-export async function decryptChatMessage(ciphertextB64, ivB64, myPrivateJwk, peerPublicJwkStr) {
+export async function decryptChatMessage(ciphertextB64, ivB64, myPrivateJwk, peerPublicKeyRaw) {
   try {
-    const aesKey = await deriveSharedAesKey(myPrivateJwk, peerPublicJwkStr);
-    const decryptedBuffer = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: new Uint8Array(base64ToBuffer(ivB64)) },
+    if (!myPrivateJwk || !peerPublicKeyRaw || !ciphertextB64 || !ivB64) {
+      return '[Encrypted with a previous device key]';
+    }
+    const aesKey = await deriveSharedAesKey(myPrivateJwk, peerPublicKeyRaw);
+    const cipherBytes = Uint8Array.from(atob(ciphertextB64), (c) => c.charCodeAt(0));
+    const ivBytes = Uint8Array.from(atob(ivB64), (c) => c.charCodeAt(0));
+
+    const plainBuffer = await window.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: ivBytes },
       aesKey,
-      base64ToBuffer(ciphertextB64)
+      cipherBytes
     );
-    return new TextDecoder().decode(decryptedBuffer);
+
+    return new TextDecoder().decode(plainBuffer);
   } catch {
     return '[Encrypted with a previous device key]';
   }
